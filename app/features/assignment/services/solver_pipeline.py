@@ -130,6 +130,12 @@ def solve_instance(users: List[Dict[str, Any]],
 
     Each route is ordered pickups for the driver whose vehicle-type index
     matches the route's position in the returned list (index = driver idx).
+
+    Assignment policy: when the fleet can physically seat every user
+    (total capacity >= users), all clients are REQUIRED — nobody is
+    dropped, however expensive their pickup is. The drop-penalty mechanism
+    only kicks in when capacity is genuinely insufficient, so the solver
+    then drops the least-attractive (farthest) users instead of failing.
     """
     from pyvrp import Model
     from pyvrp.stop import MaxRuntime
@@ -137,6 +143,9 @@ def solve_instance(users: List[Dict[str, Any]],
     n_users = len(users)
     if not users or not drivers:
         return [], list(range(n_users))
+
+    total_seats = sum(int(d.get("capacity") or 0) for d in drivers)
+    assign_all = total_seats >= n_users
 
     drop_penalty_m = int(round(profile.get("drop_penalty_km",
                                             config.SOLVER_PROFILE_DEFAULT["drop_penalty_km"]) * 1000))
@@ -164,8 +173,11 @@ def solve_instance(users: List[Dict[str, Any]],
     clients = []
     for i, u in enumerate(users):
         clients.append(mod.add_client(
-            location=locs[i], delivery=1, required=False,
+            location=locs[i], delivery=1, required=assign_all,
             prize=drop_penalty_m, name=f"u_{u['user_id']}"))
+    if assign_all:
+        logger.info(f"🧩 Fleet capacity {total_seats} >= {n_users} users: "
+                    "assigning everyone (no drops)")
 
     for d, depot in enumerate(home_depots):
         mod.add_vehicle_type(

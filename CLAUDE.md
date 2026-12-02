@@ -91,7 +91,7 @@ No `__init__.py` at the `app/` top levels (implicit namespace packages); the mov
 
 ## Solver pipeline (app/features/assignment/services/solver_pipeline.py)
 
-One PyVRP global solve: drivers are vehicle types (capacity, start depot = home, end depot = office), users are optional clients with a drop penalty, distances from `app/infrastructure/routing/`. `solver.profiles` in config.json tunes each mode (fixed cost per used vehicle + drop penalty): capacity = high fixed cost (consolidate), balanced = low (spread), road_aware = same model as efficiency but road-truth matrix, route_efficiency = moderate. `solver.enabled` gates nothing anymore (the solver is the only non-safety engine; the flag remains as a config switch read by `app/core/config.py::solver_enabled`).
+One PyVRP global solve: drivers are vehicle types (capacity, start depot = home, end depot = office), users are clients, distances from `app/infrastructure/routing/`. **Assignment policy: when total fleet capacity >= user count, every client is REQUIRED — nobody is dropped** (decided 2026-12-02); the drop penalty only applies when capacity is genuinely insufficient, in which case the solver drops the farthest users instead of failing. `solver.profiles` in config.json tunes each mode (fixed cost per used vehicle + drop penalty): capacity = high fixed cost (consolidate), balanced = low (spread), road_aware = same model as efficiency but road-truth matrix, route_efficiency = moderate. `solver.enabled` gates nothing anymore (the solver is the only non-safety engine; the flag remains as a config switch read by `app/core/config.py::solver_enabled`).
 
 ## Gotchas
 
