@@ -48,13 +48,14 @@ def assign_drivers(source_id: str, parameter: int, string_param: str,
             data = None
 
         if data is not None and data.get("safety", 0) == 1:
-            # Safety flag overrides everything; gender pairing is not
-            # expressible in the VRP model, so this mode keeps its own
-            # dedicated pipeline.
+            # Safety flag overrides everything: the same PyVRP solve as the
+            # profiles, plus a post-solve gender-pairing repair pass (the
+            # pairing rule itself is not expressible in PyVRP's model).
             print("🔒 SAFETY FLAG DETECTED (safety=1) - Running safety algorithm (override)")
             from app.features.assignment.services.safety import run_safety_assignment_simplified
             result = run_safety_assignment_simplified(source_id, parameter,
-                                                      string_param, choice)
+                                                      string_param, choice,
+                                                      data=data)
             result["optimization_mode"] = "safety_optimization"
         else:
             priority = None

@@ -23,9 +23,12 @@ with a single global PyVRP solve:
       balanced_optimization - low fixed cost -> more vehicles, lighter loads
       road_aware_route_optimization - same model; matrix gives road truth
 
-The safety mode intentionally stays on the legacy pipeline: min-male-per-
-vehicle gender pairing is not expressible in PyVRP's model (VROOM's skills
-feature is the natural fit — see the research report's Phase 4 notes).
+The safety mode (services/safety.py) reuses this same solver core and adds
+a post-solve gender-pairing repair pass: min-male-per-vehicle pairing is
+not expressible in PyVRP's model (VROOM's skills feature is the natural
+fit — see the research report's Phase 4 notes), so safety.py swaps/moves/
+inserts users until every route carrying a female has enough males, and
+demotes any females that cannot be protected.
 
 Entry points mirror the legacy naming so dispatch, localTesting's
 ALGORITHM_MODES table, and the baseline harness can call them unchanged.
@@ -125,7 +128,9 @@ def solve_instance(users: List[Dict[str, Any]],
                    office: Tuple[float, float],
                    profile: Dict[str, Any],
                    runtime_seconds: float,
-                   seed: int) -> Tuple[List[List[int]], List[int]]:
+                   seed: int,
+                   km_matrix: Optional[List[List[float]]] = None
+                   ) -> Tuple[List[List[int]], List[int]]:
     """Global solve. Returns (routes_as_client_index_lists, dropped_client_idxs).
 
     Each route is ordered pickups for the driver whose vehicle-type index
@@ -154,11 +159,14 @@ def solve_instance(users: List[Dict[str, Any]],
 
     # Distance matrix over users + drivers + office, via the RoutingChain
     # (cached haversine now; OSRM/Google road distances when enabled).
-    from app.infrastructure.routing import get_routing_chain
-    chain = get_routing_chain()
+    # Callers that already built the matrix (the safety pipeline shares it
+    # with its repair pass) can pass it in to skip the rebuild.
     coords = [(u["latitude"], u["longitude"]) for u in users] + \
              [(d["latitude"], d["longitude"]) for d in drivers] + [office]
-    km_matrix = chain.matrix_km(coords)
+    if km_matrix is None:
+        from app.infrastructure.routing import get_routing_chain
+        chain = get_routing_chain()
+        km_matrix = chain.matrix_km(coords)
     matrix = [[0 if i == j else max(1, int(round((km or 0.0) * 1000)))
                for j, km in enumerate(row)] for i, row in enumerate(km_matrix)]
     office_idx = n_users + len(drivers)
