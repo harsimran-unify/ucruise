@@ -2,9 +2,14 @@
 Routing engine interface (Phase 1 of the solver-migration plan).
 
 A RoutingEngine answers road-distance questions for the tricity area.
-Engines are chained by RoutingChain (routing/chain.py): OSRM first, the
-Google Routes matrix API second, haversine always last. All public methods
-return kilometers; engines convert from their native units internally.
+Engines are chained by RoutingChain (routing/chain.py) in config order,
+haversine always last. All public methods return kilometers; engines
+convert from their native units internally.
+
+Today haversine is the only engine: the Google Routes matrix engine was
+removed 2026-12-07 (probe failures + element budget; recoverable from git
+history — docs/route-optimization-research.md documents the engine
+pattern).
 """
 
 import math

@@ -1,12 +1,13 @@
 """
 Disk-backed point-distance cache for routing engines.
 
-Follows the repo's existing JSON-cache pattern (ordering/cache/, routesCache/):
-a JSON file under routing/cache/, loaded lazily, written through under a lock.
-Values record which engine produced them so the chain can report honest stats
-and so a later OSRM deployment doesn't silently reuse haversine fallbacks.
+A JSON file under routing/cache/, loaded lazily, written through under a
+lock. Values record which engine produced them so the chain can report
+honest stats — and so a future road-distance engine can be added without
+silently serving straight-line fallbacks forever (a staleness guard would
+be wanted then).
 
-Thread-safe: road-aware mode queries the network from worker threads.
+Thread-safe: assignment solves query the chain from worker threads.
 """
 
 import atexit

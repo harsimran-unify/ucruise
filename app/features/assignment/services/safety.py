@@ -4,7 +4,7 @@ Safety pipeline — PyVRP solve + gender-pairing repair pass.
 Phase 1 reuses the exact solver core the four profiles use
 (solver.solve_instance): drivers are vehicle types (capacity,
 home start depot, office end depot), users are clients, distances come
-from the RoutingChain (OSRM / Google / cached haversine). This replaces
+from the RoutingChain (cached haversine). This replaces
 the former hand-rolled DBSCAN-cluster -> rescue -> merge heuristic chain
 (haversine-only, ~2700 lines, with dataset-specific hacks); assignment
 quality now matches the solver profiles.

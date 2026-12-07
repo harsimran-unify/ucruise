@@ -22,9 +22,7 @@
     }
   },
   "routing": {
-    "engines": ["google", "haversine"],
-    "google_element_budget": 1000,
-    "google_min_request_interval_s": 0.1,
+    "engines": ["haversine"],
     "cache_enabled": true,
     "cache_max_entries": 50000,
     "max_reasonable_ratio": 3.0

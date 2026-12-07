@@ -58,13 +58,9 @@ class RoutingChain:
                        if result[i][j] is None]
             if not missing:
                 break
-            if engine.name == "haversine":
-                matrix = engine.matrix_km(coords)
-            else:
-                # Only spend elements where nothing filled the cell yet —
-                # but engines answer in full matrices, so just ask once and
-                # accept the element cost for cells that get filled.
-                matrix = engine.matrix_km(coords)
+            # Engines answer in full matrices, so ask once and accept the
+            # cost for the cells that get filled.
+            matrix = engine.matrix_km(coords)
             for i in range(n):
                 for j in range(n):
                     if result[i][j] is None and matrix[i][j] is not None:
