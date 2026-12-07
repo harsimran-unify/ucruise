@@ -41,7 +41,7 @@ uv run python localTesting/diff_parity.py localTesting/baseline/golden_capacity.
 
 There is no test suite or linter (an httpx dev-dependency enables FastAPI's TestClient for ad-hoc checks). Verification is manual: inspect the API response, `logs/assignment_*.log`, and the dashboard at `http://localhost:5000/visualize` (served from `localTesting/visualize.html` — its ALGORITHM sidebar loads `/routes-all`, switches per-mode results in memory, and triggers `/assign-drivers-all` on the local_server wrapper). Note: `localTesting/` is gitignored — dashboard/harness fixes don't reach the server copy automatically. `localTesting/compare_orderings.py --regenerate-basemap` is dead (it needed networkx + the deleted GraphML).
 
-Key endpoints: `POST /assign-drivers/{source_id}/{parameter}/{string_param}/{choice}` (main assignment), `GET /routes` (last result), `POST /pickup_order` and `POST /pickup_orderV2` (pickup reordering), `GET /health`. Locally only: `localTesting/local_server.py` wraps `main:app` with `/assign-drivers-all` (runs safety + all four solver profiles on the same parameters) and `/routes-all` — run via `localTesting/run_and_view.py`; never deployed.
+Key endpoints: `POST /assign-drivers/{source_id}/{parameter}/{string_param}/{choice}` (main assignment), `GET /routes` (last result), `GET /health`. The former `/pickup_order` + `/pickup_orderV2` endpoints were removed (2026-12-07) — pickup sequencing now happens only inside the assignment flow via the ordering layer. Locally only: `localTesting/local_server.py` wraps `main:app` with `/assign-drivers-all` (runs safety + all four solver profiles on the same parameters) and `/routes-all` — run via `localTesting/run_and_view.py`; never deployed.
 
 ## Configuration
 
@@ -69,13 +69,12 @@ app/infrastructure/
   logging/logger.py                       session logger (logs/assignment_*.log)
   helpers → (none left: external_api moved under the feature)
 app/features/assignment/
-  routes.py                               HTTP glue: /assign-drivers, /routes, /visualize, /pickup_order, /pickup_orderV2
+  routes.py                               HTTP glue: /assign-drivers, /routes, /visualize
   workflows/assignment.py                 THE orchestrator: fetch, dispatch, validate, pricebook stamping, response build/save,
-                                          pickup-order invocation, legacy per-profile entry points for the harness
+                                          legacy per-profile entry points for the harness
   schemas/
     assignment_response.py                pydantic v1 response contract (Route / AssignedUser / UnassignedUser /
                                           UnassignedDriver / AssignmentResponse)
-    pickup_order.py                       /pickup_order request/response models (v1 — do not modernize)
   services/
     solver.py                             PyVRP global solve (`run_solver_assignment`, `solve_instance`) — pure algorithm
     safety.py                             same solve + gender-pairing repair pass + male-first sequencing — pure algorithm
@@ -84,7 +83,6 @@ app/features/assignment/
     data/external_api.py                  external API client (Bearer GET)
     response/builder.py                   assembles payloads via schemas; saves drivers_and_routes*.json; logs metrics
     pricebook/calculator.py               pricebook nearest the farthest user → price_book_id (defaults to 1 on any gap)
-    pickup_order/transforms.py            pure transforms: V2 ↔ internal route dicts, models → internal dicts
     routing/                              distance chain: Google matrix → haversine; cache/cache/point_distances.json
       (__init__, base, chain, google_matrix, cache)
     ordering/                             pickup sequencing: order_integration, solver_optimizer (TSP),
@@ -112,7 +110,7 @@ One PyVRP global solve: drivers are vehicle types (capacity, start depot = home,
 
 - `uvicorn main:app` must stay the entry point (localTesting's run_and_view.py and deployment rely on it).
 - `string_param` can contain spaces (e.g. `Evening shift`) — URL-encode it when calling the API.
-- `pydantic` is pinned `<2` — the schemas (assignment_response, pickup_order) and pickup-order models use the v1 API (`@validator`, `root_validator`, `class Config`); do not modernize them and do not add `pydantic-settings`.
+- `pydantic` is pinned `<2` — the response schema (`schemas/assignment_response.py`) uses the v1 API (`root_validator`, `class Config`); do not modernize it and do not add `pydantic-settings`.
 - The response contract is the pydantic schema: field declaration order = JSON key order; `Optional` fields produce the legacy None-filling; malformed payloads raise → standard error response (stricter than the legacy warn-only behavior, deliberate).
 - `run_and_view.py` clears `logs/assignment_*.log` — logs are per-session only (server session starts via FastAPI lifespan).
 - The old CWD gotcha is retired: output files, config, `.env`, logs, and caches are all resolved from the project root via `app/core/config.py` regardless of CWD.

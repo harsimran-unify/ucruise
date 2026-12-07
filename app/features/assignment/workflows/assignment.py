@@ -11,23 +11,18 @@ services (services/) stay pure algorithms:
     pricebooks (pricebook zone nearest the farthest user) -> build the
     standardized response -> save output files + log metrics.
 
-  /pickup_order + /pickup_orderV2 flow:
-    ordering-layer invocation (apply_pickup_ordering) — the endpoints
-    transform their payloads, call this, and shape the response.
-
 The four legacy per-profile entry points (run_solver_*_assignment) are kept
 here as thin wrappers so the localTesting harness keeps working; the
 dispatch table itself calls solver.run_solver_assignment(mode=...) directly.
 """
 
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from app.core import config
 from app.infrastructure.logging.logger import get_logger
 from app.features.assignment.helpers.data.external_api import load_env_and_fetch_data
 from app.features.assignment.helpers.data.input_validation import validate_input_data
-from app.features.assignment.helpers.ordering.order_integration import OrderIntegration
 from app.features.assignment.helpers.pricebook.calculator import calculate_pricebook_id
 from app.features.assignment.helpers.response.builder import (
     build_standard_response,
@@ -285,27 +280,3 @@ def run_solver_road_assignment(source_id: str, parameter: int = 1,
                                data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     return _run_solver_profile(source_id, parameter, string_param, choice,
                                mode="road_aware_route_optimization", data=data)
-
-
-# ---- /pickup_order + /pickup_orderV2 flow -----------------------------------
-
-def apply_pickup_ordering(routes: List[Dict[str, Any]],
-                          office_lat: float,
-                          office_lon: float,
-                          company_id: Optional[int] = None) -> List[Dict[str, Any]]:
-    """Ordering-layer invocation for the pickup-order endpoints: builds the
-    company-scoped OrderIntegration, applies optimal ordering (cached ->
-    solver TSP -> Google Directions fallback), and re-stamps pickup_order
-    1..n. Raises on ordering-layer failure; routes.py maps that to HTTP."""
-    db_name = str(company_id) if company_id else "default"
-    integration = OrderIntegration(db_name=db_name,
-                                   algorithm_name="pickup_order_api")
-    optimized_routes = integration.apply_optimal_ordering(
-        routes, office_lat, office_lon)
-
-    # Ensure pickup_order is properly set
-    for route in optimized_routes:
-        for idx, user in enumerate(route.get("assigned_users", [])):
-            user["pickup_order"] = idx + 1
-
-    return optimized_routes

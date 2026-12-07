@@ -21,8 +21,8 @@ def read_user_coordinates(user: Dict[str, Any]) -> Tuple[Optional[float], Option
     """
     Read a user's coordinates regardless of key naming convention.
 
-    Routes arriving from the /pickup_order APIs carry 'latitude'/'longitude',
-    while route dicts produced by the algorithm pipelines carry 'lat'/'lng'.
+    Route payloads carry either 'latitude'/'longitude' or 'lat'/'lng'
+    depending on the producer.
 
     Returns:
         (latitude, longitude) as floats, or None entries when unusable

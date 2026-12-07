@@ -53,8 +53,6 @@ def root():
         "Driver Assignment API with Multiple Optimization Modes",
         "endpoints": [
             "/assign-drivers/{source_id}/{parameter}/{string_param}/{choice}",
-            "/pickup_order",
-            "/pickup_orderV2",
             "/routes", "/visualize", "/health"
         ],
         "optimization_modes": {
@@ -68,23 +66,6 @@ def root():
             "Road-Aware Routing (solver profile: road_aware_route_optimization) - road-distance matrix via the routing engine chain",
             "default":
             "Route Efficiency (solver profile: route_efficiency) - moderate consolidation, distance focus"
-        },
-        "pickup_order_api": {
-            "endpoint": "/pickup_order",
-            "method": "POST",
-            "description": "Recalculates pickup orders using the ordering layer (solver TSP / Google Directions)",
-            "note": "Accepts company data with routes and returns optimized pickup sequences"
-        },
-        "pickup_order_api_v2": {
-            "endpoint": "/pickup_orderV2",
-            "method": "POST",
-            "description": "Recalculates pickup orders using the ordering layer (Simplified)",
-            "note": "V2 with simplified data structure - only essential fields required",
-            "fields": {
-                "company": ["latitude", "longitude"],
-                "route": ["driver_id", "route_no", "driver_location", "assigned_users"],
-                "assigned_user": ["user_id", "latitude", "longitude", "pickup_order", "route_no"]
-            }
         },
         "usage":
         "Solver profile is automatically selected from API ride_settings priority value"
