@@ -19,9 +19,8 @@ from typing import Optional
 
 from app.core.config import get_config
 
-from .base import HaversineEngine
+from .engine import HaversineEngine, RoutingChain
 from .cache import PointDistanceCache
-from .chain import RoutingChain
 
 logger = logging.getLogger(__name__)
 

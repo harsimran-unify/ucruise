@@ -110,7 +110,7 @@ class SolverPickupOptimizer:
     def _distance_km(self, a: Tuple[float, float], b: Tuple[float, float]) -> float:
         if self.chain is not None:
             return self.chain.point_distance_km(a[0], a[1], b[0], b[1])
-        from app.features.assignment.helpers.routing.base import haversine_km
+        from app.features.assignment.helpers.routing.engine import haversine_km
         return haversine_km(a[0], a[1], b[0], b[1])
 
     def optimize_pickup_sequence(self, driver_pos: Tuple[float, float],

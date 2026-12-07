@@ -10,7 +10,7 @@ fails a run. Called by the assignment workflow (workflows/assignment.py).
 
 import logging
 
-from app.features.assignment.helpers.routing.base import haversine_km
+from app.features.assignment.helpers.routing.engine import haversine_km
 
 logger = logging.getLogger(__name__)
 

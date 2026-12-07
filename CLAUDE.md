@@ -85,7 +85,7 @@ app/features/assignment/
     data/output_builder.py                assembles payloads via schemas; saves drivers_and_routes*.json; logs metrics
     pricebook/calculator.py               pricebook nearest the farthest user → price_book_id (defaults to 1 on any gap)
     routing/                              distance chain: cached haversine (Google matrix engine removed 2026-12-07,
-                                          recoverable from git); (__init__, base, chain, cache)
+                                          recoverable from git); (__init__, engine, cache)
     ordering/                             pickup sequencing: solver.py (TSP — the only optimizer); the ordering
                                           step is the workflow's _order_pickups (no order cache — TSP is free)
 ```
