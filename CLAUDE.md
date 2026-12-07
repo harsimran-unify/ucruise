@@ -63,7 +63,7 @@ Key endpoints: `POST /assign-drivers/{source_id}/{parameter}/{string_param}/{cho
 ```
 main.py                                   FastAPI app + single router + lifespan (log session start); entry point "main:app"
 app/core/
-  config.py                               paths, .env credentials, config.json (cached), office coords, solver + route_ordering accessors
+  config.py                               paths, .env credentials, config.json (cached), office coords, solver accessor
   config.json                             per-deployment values (moved beside its loader)
 app/infrastructure/
   logging/logger.py                       session logger (logs/assignment_*.log)
@@ -86,7 +86,7 @@ app/features/assignment/
     pricebook/calculator.py               pricebook nearest the farthest user → price_book_id (defaults to 1 on any gap)
     routing/                              distance chain: Google matrix → haversine; cache/cache/point_distances.json
       (__init__, base, chain, google_matrix, cache)
-    ordering/                             pickup sequencing: solver_optimizer (TSP — the only optimizer); the ordering
+    ordering/                             pickup sequencing: solver.py (TSP — the only optimizer); the ordering
                                           step is the workflow's _order_pickups (no order cache — TSP is free)
 ```
 

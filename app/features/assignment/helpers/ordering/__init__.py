@@ -8,7 +8,7 @@ calls; distances come from the routing chain (Google Routes matrix ->
 haversine, cached).
 """
 
-from .solver_optimizer import SolverPickupOptimizer, get_solver_optimizer
+from .solver import SolverPickupOptimizer, get_solver_optimizer
 
 __all__ = [
     "SolverPickupOptimizer",

@@ -23,7 +23,7 @@ from app.core import config
 from app.infrastructure.logging.logger import get_logger
 from app.features.assignment.helpers.data.external_api import load_env_and_fetch_data
 from app.features.assignment.helpers.data.input_validation import validate_input_data
-from app.features.assignment.helpers.ordering.solver_optimizer import get_solver_optimizer
+from app.features.assignment.helpers.ordering.solver import get_solver_optimizer
 from app.features.assignment.helpers.pricebook.calculator import calculate_pricebook_id
 from app.features.assignment.helpers.response.builder import (
     build_standard_response,
