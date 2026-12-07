@@ -20,7 +20,9 @@ One global PyVRP solve; every mode is a profile of the same model:
       capacity_optimization         - high fixed cost -> fewer, fuller vehicles
       balanced_optimization         - low fixed cost -> more vehicles
       road_aware_route_optimization - same model; matrix gives road truth
-  - Pickup ordering runs on top via the ordering helpers (helpers/ordering).
+  - Pickup ordering is applied by the workflow (workflows/assignment.py)
+    on top of the returned routes — ordering is orchestration, not part
+    of the solve.
 
 Orchestration lives in workflows/assignment.py (Medicraft pattern): this
 module receives an already-fetched + validated API payload and returns the
@@ -34,7 +36,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.core import config
 from app.infrastructure.logging.logger import get_logger
-from app.features.assignment.helpers.ordering.order_integration import get_order_integration
 from app.features.assignment.helpers.routing import get_routing_chain
 
 logger = get_logger()
@@ -270,17 +271,6 @@ def run_solver_assignment(source_id: str,
     unassigned_drivers = [dict(drivers[d_idx])
                           for d_idx in range(len(drivers))
                           if d_idx not in used_drivers]
-
-    # Road-truth ordering on top of the solver's sequences (Google
-    # Directions when enabled; solver sequences survive as fallback).
-    try:
-        integration = get_order_integration(db_name=source_id,
-                                            algorithm_name="solver")
-        routes = integration.apply_optimal_ordering(
-            routes, office[0], office[1])
-    except Exception as order_error:
-        logger.warning(f"Ordering layer skipped ({order_error}); "
-                       "keeping solver sequences")
 
     metadata = {
         "engine": "pyvrp",

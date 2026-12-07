@@ -17,12 +17,14 @@ dispatch table itself calls solver.run_solver_assignment(mode=...) directly.
 """
 
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core import config
 from app.infrastructure.logging.logger import get_logger
 from app.features.assignment.helpers.data.external_api import load_env_and_fetch_data
 from app.features.assignment.helpers.data.input_validation import validate_input_data
+from app.features.assignment.helpers.ordering.route_cache import apply_cached_orders
+from app.features.assignment.helpers.ordering.solver_optimizer import get_solver_optimizer
 from app.features.assignment.helpers.pricebook.calculator import calculate_pricebook_id
 from app.features.assignment.helpers.response.builder import (
     build_standard_response,
@@ -87,6 +89,41 @@ def _finalize(result: Dict[str, Any],
     return response
 
 
+def _order_pickups(routes: List[Dict[str, Any]],
+                   source_id: str,
+                   algorithm_name: str,
+                   office: Tuple[float, float]) -> List[Dict[str, Any]]:
+    """Pickup-sequencing step, shared by every arm: cached orders where
+    available, else the solver TSP over the routing chain — the only
+    optimizer (the Google Directions layer was removed 2026-12-07).
+    Never breaks an assignment: on failure routes keep their solve order."""
+    if not routes:
+        return routes
+    try:
+        if config.route_ordering_config().get("enable_route_cache"):
+            routes = apply_cached_orders(routes, source_id, algorithm_name)
+            logger.info(f"Applied cached pickup orders for company "
+                        f"'{source_id}' ({algorithm_name})")
+        to_order = [r for r in routes if r.get("ordering_source") != "cached"]
+        if not to_order:
+            return routes
+        optimizer = get_solver_optimizer()
+        ordered = optimizer.optimize_routes(to_order, office[0], office[1])
+        ok = sum(1 for r in ordered if r.get("ordering_source") == "solver_tsp")
+        logger.info(f"Solver TSP ordering: {ok} routes ordered, "
+                    f"{len(ordered) - ok} kept in solver-assigned order")
+        try:
+            optimizer.save_cache()
+        except Exception as cache_error:
+            logger.warning(f"Could not save routing distance cache: {cache_error}")
+        cached = [r for r in routes if r.get("ordering_source") == "cached"]
+        return cached + ordered
+    except Exception as order_error:
+        logger.warning(f"Ordering step skipped ({order_error}); "
+                       "keeping solver sequences")
+        return routes
+
+
 # ---- /assign-drivers flow ---------------------------------------------------
 
 def run_assignment(source_id: str,
@@ -135,6 +172,9 @@ def run_assignment(source_id: str,
             result = solver.run_solver_assignment(source_id, parameter,
                                                   string_param, choice,
                                                   mode=mode, data=data)
+            office = config.office_coordinates(data)
+            result["routes"] = _order_pickups(result["routes"], source_id,
+                                              "solver", office)
         except Exception as run_error:
             return create_error_response(
                 error_message=f"Solver assignment failed: {run_error}",
@@ -177,6 +217,10 @@ def _run_safety_arm(source_id: str,
         validate_input_data(data)
         result = safety.run_safety_assignment_simplified(
             source_id, parameter, string_param, choice, data=data)
+        office = config.office_coordinates(data)
+        result["routes"] = _order_pickups(result["routes"], source_id,
+                                          "safety", office)
+        result = safety.apply_male_first_sequencing(result, data, office)
     except Exception as run_error:
         return create_error_response(
             error_message=f"Safety assignment failed: {run_error}",
@@ -208,6 +252,10 @@ def run_safety_assignment(source_id: str, parameter: int = 1,
         validate_input_data(data)
         result = safety.run_safety_assignment_simplified(
             source_id, parameter, string_param, choice, data=data)
+        office = config.office_coordinates(data)
+        result["routes"] = _order_pickups(result["routes"], source_id,
+                                          "safety", office)
+        result = safety.apply_male_first_sequencing(result, data, office)
     except Exception as run_error:
         return create_error_response(
             error_message=f"Safety assignment failed: {run_error}",
@@ -237,6 +285,9 @@ def _run_solver_profile(source_id: str,
         result = solver.run_solver_assignment(source_id, parameter,
                                               string_param, choice,
                                               mode=mode, data=data)
+        office = config.office_coordinates(data)
+        result["routes"] = _order_pickups(result["routes"], source_id,
+                                          "solver", office)
     except Exception as run_error:
         return create_error_response(
             error_message=f"Solver assignment failed: {run_error}",

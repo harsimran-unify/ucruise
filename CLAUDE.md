@@ -70,7 +70,8 @@ app/infrastructure/
   helpers → (none left: external_api moved under the feature)
 app/features/assignment/
   routes.py                               HTTP glue: /assign-drivers, /routes, /visualize
-  workflows/assignment.py                 THE orchestrator: fetch, dispatch, validate, pricebook stamping, response build/save,
+  workflows/assignment.py                 THE orchestrator: fetch, dispatch, validate, pickup ordering (+ safety
+                                          male-first sequencing), pricebook stamping, response build/save,
                                           legacy per-profile entry points for the harness
   schemas/
     assignment_response.py                pydantic v1 response contract (Route / AssignedUser / UnassignedUser /
@@ -85,8 +86,9 @@ app/features/assignment/
     pricebook/calculator.py               pricebook nearest the farthest user → price_book_id (defaults to 1 on any gap)
     routing/                              distance chain: Google matrix → haversine; cache/cache/point_distances.json
       (__init__, base, chain, google_matrix, cache)
-    ordering/                             pickup sequencing: order_integration, solver_optimizer (TSP — the only
-                                          optimizer), route_cache; cache/<company>/<algorithm>/
+    ordering/                             pickup-sequencing primitives: solver_optimizer (TSP — the only optimizer),
+                                          route_cache (cached orders); the cached→TSP chain is the workflow step
+                                          _order_pickups; cache/<company>/<algorithm>/
 ```
 
 No `__init__.py` at `app/` top levels (implicit namespace packages); `routing/`, `ordering/` keep theirs; `pricebook/` and the other helper folders are namespace packages.
@@ -98,9 +100,9 @@ No `__init__.py` at `app/` top levels (implicit namespace packages); `routing/`,
 - **Google element budget:** the matrix engine bills ~$5/1,000 elements; `routing.google_element_budget` (1000) caps exposure per server session. Matrices larger than ~31×31 coords are declined wholesale and fall back to haversine — raise the budget (at real cost) if road truth is wanted on full-size runs.
 - The whole-result algorithm cache (`routesCache/`) was legacy-only and deleted.
 
-## Pickup ordering (helpers/ordering/)
+## Pickup ordering (workflow step — helpers/ordering/)
 
-Solver TSP only — the Google Directions optimizer was removed (2026-12-07; per-call billed, and until that day the old config bug made it silently primary). `OrderIntegration.apply_optimal_ordering` chains: cached orders → solver TSP over the routing chain (free, cached, starts from the driver, ends at the office); routes the TSP can't order keep their solver-assigned order (`ordering_source: solver_failed`/`solver_skipped`). Config is read through `app/core/config.py::route_ordering_config()` (an earlier bug pointed at a nonexistent config path — fixed); `route_ordering` holds only `enable_route_cache` + `cache_retention_days`.
+Solver TSP only — the Google Directions optimizer was removed (2026-12-07; per-call billed, and until that day the old config bug made it silently primary). Ordering is orchestration, so it lives in the workflow: `_order_pickups` (workflows/assignment.py) chains cached orders → solver TSP over the routing chain (free, cached, starts from the driver, ends at the office); routes the TSP can't order keep their solver-assigned order (`ordering_source: solver_failed`/`solver_skipped`). Services stay pure — solver = solve, safety = solve + gender repair — and the safety male-first rule (`safety.apply_male_first_sequencing`) also runs in the workflow, after ordering. Config is read through `app/core/config.py::route_ordering_config()` (an earlier bug pointed at a nonexistent config path — fixed); `route_ordering` holds only `enable_route_cache` + `cache_retention_days`.
 
 ## Solver pipeline (services/solver.py)
 

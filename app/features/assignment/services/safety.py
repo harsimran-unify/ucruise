@@ -55,7 +55,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.core import config
 from app.infrastructure.logging.logger import get_logger
-from app.features.assignment.helpers.ordering.order_integration import get_order_integration
 from app.features.assignment.helpers.routing import get_routing_chain
 # Same-package reuse of the solver core (records, global solve).
 from app.features.assignment.services.solver import (
@@ -333,6 +332,38 @@ def enforce_male_first_pickup(routes: List[Dict[str, Any]],
     return reordered
 
 
+def apply_male_first_sequencing(result: Dict[str, Any],
+                                data: Dict[str, Any],
+                                office: Tuple[float, float]) -> Dict[str, Any]:
+    """Workflow step, runs AFTER pickup ordering: enforce the male-first
+    rule over a safety result's routes. Rebuilds the gender/index/matrix
+    context from the API payload (the routing distance cache makes the
+    matrix rebuild cheap) and updates metadata.repair.male_first_reorders."""
+    routes = result.get("routes") or []
+    if not routes:
+        return result
+    gmap = _gender_map(data)
+    assignable = [u for u in _user_records(data) if u["user_id"] in gmap]
+    drivers = _driver_records(data)
+    if not assignable or not drivers:
+        return result
+    n = len(assignable)
+    coords = [(u["latitude"], u["longitude"]) for u in assignable] + \
+             [(d["latitude"], d["longitude"]) for d in drivers] + [office]
+    km_matrix = get_routing_chain().matrix_km(coords)
+    id_to_idx = {str(u["user_id"]): i for i, u in enumerate(assignable)}
+    driver_idx_by_id = {d["driver_id"]: i for i, d in enumerate(drivers)}
+    reordered = enforce_male_first_pickup(
+        routes, gmap, id_to_idx, driver_idx_by_id, km_matrix, n)
+    metadata = result.get("metadata") or {}
+    repair = metadata.get("repair") or {}
+    repair["male_first_reorders"] = reordered
+    metadata["repair"] = repair
+    result["metadata"] = metadata
+    logger.info(f"🛡️ Male-first sequencing: {reordered} route(s) reordered")
+    return result
+
+
 # ================== MAIN ENTRY POINT ==================
 
 def run_safety_assignment_simplified(source_id: str,
@@ -341,12 +372,14 @@ def run_safety_assignment_simplified(source_id: str,
                                      choice: str = "",
                                      data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Safety mode algorithm: PyVRP solve (gender-blind) + gender-pairing
-    repair pass + male-first sequencing.
+    repair pass.
 
-    `data` is REQUIRED — the workflow (workflows/assignment.py) fetches and
-    validates it. Returns the raw assignment result; the workflow stamps
-    pricebooks, builds the standard response, and saves files. Raises on
-    failure (the workflow converts that into a standard error response).
+    Pickup ordering and the male-first sequencing rule are workflow steps
+    (workflows/assignment.py) and run after this returns. `data` is
+    REQUIRED — the workflow fetches and validates it. Returns the raw
+    assignment result; the workflow stamps pricebooks, builds the standard
+    response, and saves files. Raises on failure (the workflow converts
+    that into a standard error response).
     """
     logger.info(f"🛡️ Starting SAFETY assignment (solver + repair) for {source_id}")
 
@@ -465,27 +498,6 @@ def run_safety_assignment_simplified(source_id: str,
     unassigned_drivers = [dict(drivers[d_idx])
                           for d_idx in range(len(drivers))
                           if d_idx not in used_drivers]
-
-    # Road-truth ordering on top of the final sequences (same layer the
-    # solver profiles use; "safety" keeps its own ordering cache).
-    try:
-        integration = get_order_integration(db_name=source_id,
-                                            algorithm_name="safety")
-        routes = integration.apply_optimal_ordering(
-            routes, office[0], office[1])
-    except Exception as order_error:
-        logger.warning(f"Ordering layer skipped ({order_error}); "
-                       "keeping solver sequences")
-
-    # Safety sequencing: no female is ever the first pickup on a mixed
-    # route (a male boards first and stays aboard for every pickup).
-    if routes and assignable and km_matrix is not None:
-        id_to_idx = {str(u["user_id"]): i
-                     for i, u in enumerate(assignable)}
-        driver_idx_by_id = {d["driver_id"]: i
-                            for i, d in enumerate(drivers)}
-        stats["male_first_reorders"] = enforce_male_first_pickup(
-            routes, gmap, id_to_idx, driver_idx_by_id, km_matrix, n)
 
     assigned_total = sum(len(r["assigned_users"]) for r in routes)
     logger.info(f"🛡️ Safety assignment complete: {len(routes)} routes, "

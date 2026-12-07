@@ -3,12 +3,14 @@ Solver-based pickup ordering (Phase 2 of the solver-migration plan).
 
 Replaces two weaknesses of the legacy ordering stack:
 
-1. The haversine nearest-neighbor fallback in order_integration.py chains
-   pickups starting from the OFFICE, not the driver's position — the wrong
-   geometry for a commute that ends at the office.
+1. The haversine nearest-neighbor fallback chained pickups starting from
+   the OFFICE, not the driver's position — the wrong geometry for a
+   commute that ends at the office.
 2. Google Directions waypoint optimization is rate-limited and per-call
    billed; a proper TSP over a cached distance matrix is free, instant, and
-   optimal for route-sized problems.
+   optimal for route-sized problems. Directions was removed entirely
+   (2026-12-07) — this module is the only pickup-ordering optimizer; the
+   cached -> TSP chain runs in workflows/assignment.py::_order_pickups.
 
 Sequences are computed over the RoutingChain (routing/), so they upgrade
 automatically: haversine today, OSRM/Google road distances once an engine is
