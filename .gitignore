@@ -11,6 +11,5 @@ __pycache__/
 
 localTesting/
 
-# runtime caches (move with their packages under the assignment feature)
+# runtime cache (moves with its package under the assignment feature)
 app/features/assignment/helpers/routing/cache/
-app/features/assignment/helpers/ordering/cache/

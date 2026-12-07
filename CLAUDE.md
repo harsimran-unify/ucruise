@@ -46,7 +46,7 @@ Key endpoints: `POST /assign-drivers/{source_id}/{parameter}/{string_param}/{cho
 ## Configuration
 
 - `.env` at project root (gitignored): `API_URL`, `API_AUTH_TOKEN` (external data API), `GOOGLE_MAPS_API_KEY`.
-- `config.json` lives in **`app/core/`**, beside its only reader `app/core/config.py` (`git mv`'d from the project root; golden-regeneration edits go there now). Contents: `office_latitude/longitude`, `mode_configs.female_safety_optimization` (`min_male_required_for_female_safety`, `allow_female_only_assignment`), `solver` (enabled flag, runtime_seconds, seed, drop_penalty_km, vehicle_fixed_cost_km, `profiles` per mode incl. `safety`), `routing` (`engines: ["google", "haversine"]`, google budget/throttle, cache settings), `route_ordering` (cache flag, retention days — the optimizer switch is gone; solver TSP is the only ordering optimizer). All paths/config resolve through `app/core/config.py` (project-root-anchored via `__file__`, so CWD no longer matters) — **no other module opens config.json**.
+- `config.json` lives in **`app/core/`**, beside its only reader `app/core/config.py` (`git mv`'d from the project root; golden-regeneration edits go there now). Contents: `office_latitude/longitude`, `mode_configs.female_safety_optimization` (`min_male_required_for_female_safety`, `allow_female_only_assignment`), `solver` (enabled flag, runtime_seconds, seed, drop_penalty_km, vehicle_fixed_cost_km, `profiles` per mode incl. `safety`), `routing` (`engines: ["google", "haversine"]`, google budget/throttle, cache settings). There is no `route_ordering` block — solver TSP is the only ordering optimizer and has no order cache.. All paths/config resolve through `app/core/config.py` (project-root-anchored via `__file__`, so CWD no longer matters) — **no other module opens config.json**.
 - The legacy clustering/merging knobs are gone with the legacy pipelines.
 
 ## Assignment flow (main.py → workflows/assignment.py)
@@ -86,23 +86,21 @@ app/features/assignment/
     pricebook/calculator.py               pricebook nearest the farthest user → price_book_id (defaults to 1 on any gap)
     routing/                              distance chain: Google matrix → haversine; cache/cache/point_distances.json
       (__init__, base, chain, google_matrix, cache)
-    ordering/                             pickup-sequencing primitives: solver_optimizer (TSP — the only optimizer),
-                                          route_cache (cached orders); the cached→TSP chain is the workflow step
-                                          _order_pickups; cache/<company>/<algorithm>/
+    ordering/                             pickup sequencing: solver_optimizer (TSP — the only optimizer); the ordering
+                                          step is the workflow's _order_pickups (no order cache — TSP is free)
 ```
 
 No `__init__.py` at `app/` top levels (implicit namespace packages); `routing/`, `ordering/` keep theirs; `pricebook/` and the other helper folders are namespace packages.
 
 ## Caches
 
-- Pickup-order cache (`helpers/ordering/route_cache.py`): per company + algorithm under `helpers/ordering/cache/<company>/<algorithm>/route_cache.json` — **gitignored** (it holds user IDs + coordinates). `route_ordering.cache_retention_days` (30) is enforced on load: entries older than the window are pruned.
 - Routing distance cache: `helpers/routing/cache/point_distances.json` with per-entry engine stamps — **gitignored**. Size-capped (`cache_max_entries`, evicts oldest half at 50k) but has no expiry: a haversine answer stored while Google was down keeps being served.
 - **Google element budget:** the matrix engine bills ~$5/1,000 elements; `routing.google_element_budget` (1000) caps exposure per server session. Matrices larger than ~31×31 coords are declined wholesale and fall back to haversine — raise the budget (at real cost) if road truth is wanted on full-size runs.
 - The whole-result algorithm cache (`routesCache/`) was legacy-only and deleted.
 
 ## Pickup ordering (workflow step — helpers/ordering/)
 
-Solver TSP only — the Google Directions optimizer was removed (2026-12-07; per-call billed, and until that day the old config bug made it silently primary). Ordering is orchestration, so it lives in the workflow: `_order_pickups` (workflows/assignment.py) chains cached orders → solver TSP over the routing chain (free, cached, starts from the driver, ends at the office); routes the TSP can't order keep their solver-assigned order (`ordering_source: solver_failed`/`solver_skipped`). Services stay pure — solver = solve, safety = solve + gender repair — and the safety male-first rule (`safety.apply_male_first_sequencing`) also runs in the workflow, after ordering. Config is read through `app/core/config.py::route_ordering_config()` (an earlier bug pointed at a nonexistent config path — fixed); `route_ordering` holds only `enable_route_cache` + `cache_retention_days`.
+Solver TSP only — the Google Directions optimizer was removed (2026-12-07; per-call billed, and until that day the old config bug made it silently primary), and the per-company order cache went with it: ordering is free (no API — it reuses the solve's cached distances), so `_order_pickups` (workflows/assignment.py) runs the TSP fresh every run over the routing chain (starts from the driver, ends at the office); routes the TSP can't order keep their solver-assigned order (`ordering_source: solver_failed`/`solver_skipped`). Services stay pure — solver = solve, safety = solve + gender repair — and the safety male-first rule (`safety.apply_male_first_sequencing`) also runs in the workflow, after ordering.
 
 ## Solver pipeline (services/solver.py)
 
@@ -117,4 +115,4 @@ One PyVRP global solve: drivers are vehicle types (capacity, start depot = home,
 - `run_and_view.py` clears `logs/assignment_*.log` — logs are per-session only (server session starts via FastAPI lifespan).
 - The old CWD gotcha is retired: output files, config, `.env`, logs, and caches are all resolved from the project root via `app/core/config.py` regardless of CWD.
 - `localTesting/` is gitignored — the dashboard, goldens, and harness fixes never propagate to a deployed server copy automatically.
-- Runtime artifacts (output JSONs, both caches) are gitignored and hold user PII — never re-track them.
+- Runtime artifacts (output JSONs, the routing distance cache) are gitignored and hold user PII — never re-track them.

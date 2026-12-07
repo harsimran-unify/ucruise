@@ -28,9 +28,5 @@
     "cache_enabled": true,
     "cache_max_entries": 50000,
     "max_reasonable_ratio": 3.0
-  },
-  "route_ordering": {
-    "enable_route_cache": false,
-    "cache_retention_days": 30
   }
 }

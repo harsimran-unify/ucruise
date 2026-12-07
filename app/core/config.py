@@ -9,7 +9,7 @@ Single source of truth for:
   - the config.json document itself (cached; the file lives in app/core/
     beside this loader — no other module opens it),
   - office coordinates (API payload -> config.json -> documented fallback),
-  - the solver block and the route_ordering block (both with defaults).
+  - the solver block (with defaults).
 
 Plain stdlib + python-dotenv on purpose: the project pins pydantic<2 and
 pydantic-settings is a v2-only package.
@@ -50,14 +50,6 @@ SOLVER_DEFAULTS = {
     "profiles": {},
 }
 SOLVER_PROFILE_DEFAULT = {"drop_penalty_km": 40.0, "vehicle_fixed_cost_km": 6.0}
-
-# Solver TSP is the only pickup-ordering optimizer (the Google Directions
-# optimizer was removed 2026-12-07), so route_ordering carries no optimizer
-# switch — just the cache policy.
-ROUTE_ORDERING_DEFAULTS = {
-    "enable_route_cache": False,
-    "cache_retention_days": 30,
-}
 
 
 def ensure_env_loaded() -> None:
@@ -117,13 +109,6 @@ def solver_profile(mode: str) -> dict:
     profile = dict(SOLVER_PROFILE_DEFAULT)
     profile.update((solver_config().get("profiles") or {}).get(mode) or {})
     return profile
-
-
-def route_ordering_config() -> dict:
-    """The route_ordering block with defaults applied."""
-    cfg = dict(ROUTE_ORDERING_DEFAULTS)
-    cfg.update(get_config().get("route_ordering") or {})
-    return cfg
 
 
 def solver_enabled() -> bool:
