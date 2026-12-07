@@ -76,16 +76,10 @@ class RoutingChain:
 
     # -- introspection -----------------------------------------------------------
 
-    def external_engines(self) -> List[RoutingEngine]:
-        """Engines other than the haversine fallback."""
-        return [e for e in self.engines if e.name != "haversine"]
-
-    def has_real_engine(self) -> bool:
-        """True if any non-haversine engine is up. Drives the provider choice:
-        no external engine -> keep the GraphML road network."""
-        return any(e.is_available() for e in self.external_engines())
-
     def best_engine_name(self) -> str:
+        """Name of the best engine that is actually up right now (haversine
+        always qualifies). Feeds metadata.distance_source so a run reports
+        which distance source it really used."""
         for engine in self.engines:
             if engine.name == "haversine" or engine.is_available():
                 return engine.name

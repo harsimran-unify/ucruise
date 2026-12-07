@@ -98,7 +98,7 @@ class SolverPickupOptimizer:
     def __init__(self):
         self._lock = threading.Lock()
         try:
-            from app.infrastructure.routing import get_routing_chain
+            from app.features.assignment.helpers.routing import get_routing_chain
             self.chain = get_routing_chain()
         except Exception as e:
             logger.warning(f"RoutingChain unavailable ({e}); ordering falls "
@@ -108,7 +108,7 @@ class SolverPickupOptimizer:
     def _distance_km(self, a: Tuple[float, float], b: Tuple[float, float]) -> float:
         if self.chain is not None:
             return self.chain.point_distance_km(a[0], a[1], b[0], b[1])
-        from app.infrastructure.routing.base import haversine_km
+        from app.features.assignment.helpers.routing.base import haversine_km
         return haversine_km(a[0], a[1], b[0], b[1])
 
     def optimize_pickup_sequence(self, driver_pos: Tuple[float, float],

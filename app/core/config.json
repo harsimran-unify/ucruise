@@ -22,9 +22,7 @@
     }
   },
   "routing": {
-    "engines": ["osrm", "google", "haversine"],
-    "osrm_default_url": "http://localhost:5001",
-    "osrm_timeout_s": 5.0,
+    "engines": ["google", "haversine"],
     "google_element_budget": 1000,
     "google_min_request_interval_s": 0.1,
     "cache_enabled": true,

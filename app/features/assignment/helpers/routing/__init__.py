@@ -1,20 +1,19 @@
 """
-routing — Phase 1 of the solver-migration plan (see docs/route-optimization-research.md).
+routing — the road-distance service (see docs/route-optimization-research.md).
 
 One interface for road distances, engines in explicit fallback order:
-    OSRM (self-hosted, free)  ->  Google Routes matrix (billed per element)
+    Google Routes matrix (billed per element)
     ->  haversine (always available, last resort)
 
-Config (config.json, "routing" block) decides engine order and cache path.
-OSRM_URL / GOOGLE_MAPS_API_KEY come from the environment (.env).
+Config (app/core/config.py, "routing" block) decides engine order and cache
+path. GOOGLE_MAPS_API_KEY comes from the environment (.env).
 """
 
-import json
 import os
 import threading
 from typing import Optional
 
-from app.core.config import CONFIG_PATH
+from app.core.config import get_config
 
 from .base import HaversineEngine, RoutingEngine, haversine_km, validate_road_distance
 from .cache import PointDistanceCache
@@ -34,21 +33,16 @@ _chain: Optional[RoutingChain] = None
 
 def _load_routing_config() -> dict:
     defaults = {
-        "engines": ["osrm", "google", "haversine"],
-        "osrm_default_url": "http://localhost:5001",
-        "osrm_timeout_s": 5.0,
+        "engines": ["google", "haversine"],
         "google_element_budget": 1000,
         "google_min_request_interval_s": 0.1,
         "cache_enabled": True,
         "cache_max_entries": 50000,
         "max_reasonable_ratio": 3.0,
     }
-    try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            file_cfg = json.load(f)
-        defaults.update(file_cfg.get("routing") or {})
-    except (OSError, json.JSONDecodeError):
-        pass
+    # Values come from the cached config.json via app.core.config — the only
+    # module that opens the file.
+    defaults.update(get_config().get("routing") or {})
     return defaults
 
 
@@ -64,12 +58,7 @@ def get_routing_chain() -> RoutingChain:
         cfg = _load_routing_config()
         engines: list = []
         for name in cfg["engines"]:
-            if name == "osrm":
-                from .osrm import OSRMEngine
-                url = os.getenv("OSRM_URL", cfg["osrm_default_url"])
-                engines.append(OSRMEngine(base_url=url,
-                                          timeout_s=cfg["osrm_timeout_s"]))
-            elif name == "google":
+            if name == "google":
                 from .google_matrix import engine_from_env
                 engine = engine_from_env(element_budget=cfg["google_element_budget"])
                 if engine is not None:

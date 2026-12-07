@@ -1,24 +1,18 @@
+"""
+Pricebook stamping — the ONE pricebook module.
+
+Business rule (same as the legacy pipelines): a route's price_book_id is
+the pricebook zone nearest the route's FARTHEST assigned user, measured
+from the company (straight-line). The payload's price_book_list entries
+carry id + coordinates. Every failure path defaults to 1 so stamping never
+fails a run. Called by the assignment workflow (workflows/assignment.py).
+"""
+
 import logging
-import math
+
+from app.features.assignment.helpers.routing.base import haversine_km
 
 logger = logging.getLogger(__name__)
-
-
-def haversine_distance(lat1, lon1, lat2, lon2):
-    """Calculate the great circle distance between two points on Earth"""
-    # Convert decimal degrees to radians
-    lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
-
-    # Haversine formula
-    dlat = lat2 - lat1
-    dlon = lon2 - lon1
-    a = math.sin(
-        dlat / 2)**2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2)**2
-    c = 2 * math.asin(math.sqrt(a))
-
-    # Radius of earth in kilometers
-    r = 6371
-    return c * r
 
 
 def extract_pricebook_list(data):
@@ -72,7 +66,7 @@ def find_farthest_user_from_company(assigned_users, company_lat, company_lon):
             user_lat = float(user_lat)
             user_lon = float(user_lon)
 
-            distance = haversine_distance(
+            distance = haversine_km(
                 company_lat, company_lon,
                 user_lat, user_lon
             )
@@ -105,7 +99,7 @@ def find_closest_pricebook(user_lat, user_lon, pricebook_list):
             pb_lat = float(entry['latitude'])
             pb_lon = float(entry['longitude'])
 
-            distance = haversine_distance(
+            distance = haversine_km(
                 user_lat, user_lon,
                 pb_lat, pb_lon
             )
@@ -119,3 +113,52 @@ def find_closest_pricebook(user_lat, user_lon, pricebook_list):
             continue
 
     return closest_pricebook_id
+
+
+def calculate_pricebook_id(route, data, company_lat, company_lon, logger=None):
+    """
+    Calculate pricebook_id for a route based on farthest assigned user.
+
+    Args:
+        route (dict): Route dictionary containing assigned_users
+        data (dict): Complete input data containing price_book_list
+        company_lat (float): Company latitude
+        company_lon (float): Company longitude
+        logger: Optional logger instance
+
+    Returns:
+        int: pricebook_id (defaults to 1 if no pricebook found or on error)
+    """
+    try:
+        # Check if route has assigned_users
+        assigned_users = route.get('assigned_users', [])
+        if not assigned_users:
+            return 1
+
+        # Extract pricebook list
+        pricebook_list = extract_pricebook_list(data)
+        if not pricebook_list:
+            return 1
+
+        # Find farthest user from company
+        farthest_user = find_farthest_user_from_company(
+            assigned_users, company_lat, company_lon
+        )
+        if not farthest_user:
+            return 1
+
+        # Get user coordinates
+        user_lat = float(farthest_user['latitude'])
+        user_lon = float(farthest_user['longitude'])
+
+        # Find closest pricebook
+        pricebook_id = find_closest_pricebook(user_lat, user_lon, pricebook_list)
+        if pricebook_id is None:
+            return 1
+
+        return pricebook_id
+
+    except Exception as e:
+        if logger:
+            logger.error(f"Error calculating pricebook_id: {e}")
+        return 1  # Always return default on error

@@ -3,10 +3,14 @@
 logs/
 nohup.out
 *.log
-drivers_and_routes_all.json
+drivers_and_routes*.json
 
 __pycache__/
 
 .venv/
 
 localTesting/
+
+# runtime caches (move with their packages under the assignment feature)
+app/features/assignment/helpers/routing/cache/
+app/features/assignment/helpers/ordering/cache/

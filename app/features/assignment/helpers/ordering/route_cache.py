@@ -9,6 +9,7 @@ import os
 import time
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple, Any
+from app.core import config as app_config
 from app.infrastructure.logging.logger import get_logger
 
 logger = get_logger()
@@ -41,13 +42,43 @@ class RouteCache:
                 with open(self.cache_file, 'r', encoding='utf-8') as f:
                     cache_data = json.load(f)
                     logger.info(f"Loaded route cache for company '{self.db_name}' algorithm '{self.algorithm_name}' from {self.cache_file}")
-                    return cache_data
+                    self.cache_data = cache_data
+                    self._prune_expired()
+                    return self.cache_data
             else:
                 logger.info(f"Creating new route cache file for company '{self.db_name}' algorithm '{self.algorithm_name}'")
                 return {"route_cache": {}, "metadata": {"last_cache_update": None, "total_cached_routes": 0, "company_db": self.db_name, "algorithm": self.algorithm_name}}
         except (json.JSONDecodeError, Exception) as e:
             logger.warning(f"Error loading cache file {self.cache_file}: {e}. Creating new cache for company '{self.db_name}' algorithm '{self.algorithm_name}'.")
             return {"route_cache": {}, "metadata": {"last_cache_update": None, "total_cached_routes": 0, "company_db": self.db_name, "algorithm": self.algorithm_name}}
+
+    def _prune_expired(self):
+        """Enforce route_ordering.cache_retention_days (app config): drop
+        entries older than the retention window so the per-company cache
+        directories do not grow forever. The legacy code documented expiry
+        but never implemented it."""
+        try:
+            retention_days = int(
+                app_config.route_ordering_config().get("cache_retention_days"))
+        except (TypeError, ValueError):
+            return
+        if retention_days <= 0:
+            return
+
+        cutoff = datetime.now() - timedelta(days=retention_days)
+        removed = 0
+        for fingerprint, entry in list(self.cache_data.get("route_cache", {}).items()):
+            try:
+                calculated = datetime.fromisoformat(entry.get("calculated_date"))
+            except (TypeError, ValueError):
+                continue  # keep entries without a parseable date
+            if calculated < cutoff:
+                del self.cache_data["route_cache"][fingerprint]
+                removed += 1
+        if removed:
+            self._save_cache()
+            logger.info(f"Route cache: pruned {removed} entries older than "
+                        f"{retention_days} days for company '{self.db_name}'")
 
     def _save_cache(self):
         """Save cache to file"""

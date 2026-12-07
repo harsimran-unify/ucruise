@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A FastAPI service (ucruise) that assigns office-commute users to drivers, optimizes the routes, and sequences pickups. Users/drivers come from an external API; fine-grained pickup ordering uses the routing engine chain (solver TSP, with Google Directions as an optional fallback).
+A FastAPI service (ucruise) that assigns office-commute users to drivers, optimizes the routes, and sequences pickups. Users/drivers come from an external API; fine-grained pickup ordering uses the routing engine chain (Google Routes matrix → haversine, with Google Directions as the ordering fallback).
 
-One assignment engine: a **PyVRP global solve** (per-mode profiles) replaced the former five standalone legacy pipelines. The safety mode reuses that same solver core plus a post-solve gender-pairing repair pass. The legacy clustering→assignment→sequencing→merging pipelines, the roadNetwork GraphML module, and `requirements.txt` were removed; `algorithm/` and `roadNetwork/` no longer exist.
+One assignment engine: a **PyVRP global solve** (per-mode profiles) plus a safety mode that reuses that same solver core with a post-solve gender-pairing repair pass. The layering follows the MedicraftAI layout: **routes = HTTP glue, workflows = orchestration, services = algorithms, schemas = pydantic contracts, helpers = shared support** — one feature package (`app/features/assignment/`), no cross-feature imports.
 
 ## Commands
 
@@ -27,12 +27,11 @@ uv run python baseline_metrics.py [--only <mode>]  # runs safety + all four solv
 uv run python validate_routing.py [--pairs 20]     # road-distance spot check per engine
 uv run python test_solver_ordering.py              # unit test (ordering TSP)
 uv run python test_solver_pipeline.py              # unit test (synthetic PyVRP instances)
-uv run python test_road_adapter.py                 # unit test (MatrixRoadNetwork contract)
 uv run python test_safety_pipeline.py              # unit test (gender-pairing repair pass)
 uv run python test_safety_e2e.py                   # smoke test (safety pipeline, synthetic payload)
 ```
 
-**Response-parity checking:** `localTesting/baseline/golden_*.json` hold legacy-pipeline reference payloads (gitignored — they contain user PII, never commit). Regenerate a golden by setting `solver.enabled: false` in config.json, running the server, POSTing `/assign-drivers/...`, and copying `drivers_and_routes.json`. Then compare:
+**Response-parity checking:** `localTesting/baseline/golden_*.json` hold legacy-pipeline reference payloads (gitignored — they contain user PII, never commit). Regenerate a golden by setting `solver.enabled: false` in `app/core/config.json`, running the server, POSTing `/assign-drivers/...`, and copying `drivers_and_routes.json`. Then compare:
 
 ```powershell
 uv run python localTesting/diff_parity.py localTesting/baseline/golden_capacity.json drivers_and_routes_solver_capacity_optimization.json
@@ -47,59 +46,75 @@ Key endpoints: `POST /assign-drivers/{source_id}/{parameter}/{string_param}/{cho
 ## Configuration
 
 - `.env` at project root (gitignored): `API_URL`, `API_AUTH_TOKEN` (external data API), `GOOGLE_MAPS_API_KEY`.
-- `config.json` at project root: `office_latitude/longitude`, `mode_configs.female_safety_optimization` (`min_male_required_for_female_safety`, `allow_female_only_assignment`), `solver` (enabled flag, runtime_seconds, seed, drop_penalty_km, vehicle_fixed_cost_km, `profiles` per mode incl. `safety`), `routing` (engine chain), `route_ordering`. All paths/config resolve through `app/core/config.py` (project-root-anchored via `__file__`, so CWD no longer matters).
-- `disable_algorithm_cache` and the legacy clustering/merging knobs are gone with the legacy pipelines.
+- `config.json` lives in **`app/core/`**, beside its only reader `app/core/config.py` (`git mv`'d from the project root; golden-regeneration edits go there now). Contents: `office_latitude/longitude`, `mode_configs.female_safety_optimization` (`min_male_required_for_female_safety`, `allow_female_only_assignment`), `solver` (enabled flag, runtime_seconds, seed, drop_penalty_km, vehicle_fixed_cost_km, `profiles` per mode incl. `safety`), `routing` (`engines: ["google", "haversine"]`, google budget/throttle, cache settings), `route_ordering` (optimizer, cache flag, retention days). All paths/config resolve through `app/core/config.py` (project-root-anchored via `__file__`, so CWD no longer matters) — **no other module opens config.json**.
+- The legacy clustering/merging knobs are gone with the legacy pipelines.
 
-## Assignment flow (main.py → app/features/assignment)
+## Assignment flow (main.py → workflows/assignment.py)
 
-1. The `/assign-drivers/...` endpoint (in `app/features/assignment/routes.py`) fetches users/drivers once via `load_env_and_fetch_data` in `app/infrastructure/source_api.py` — a GET to `{API_URL}/{source_id}/{parameter}/{string_param}/{choice}` with a Bearer token.
-2. Dispatch:
-   - `safety == 1` in the API response overrides everything → `app/features/assignment/services/safety.py` — the same PyVRP solve as the profiles (gender-blind) plus a post-solve gender-pairing repair pass (swap/move/insert users until every route carrying a female has ≥ `min_male_required` males; females on still-unsafe routes are demoted to unassigned) and a male-first sequencing rule (a female is never the first pickup — the first male stays aboard for every later boarding; decided 2026-12-03). Unknown/missing-gender users are never assigned (decided 2026-12-03; the old hardcoded first-name fallback is gone)
-   - otherwise `ride_settings.pic_priority` (falling back to `drop_priority`): 1 → `capacity_optimization`, 2 → `balanced_optimization`, 3 → `road_aware_route_optimization`, anything else → `route_efficiency` (endpoint relabels the default arm `route_efficiency_default`)
-3. The result is shaped into the standardized payload defined by `app/features/assignment/helpers/response_standards.py` and built by `response_builder.py` (`{status, execution_time, data, unassignedUsers, unassignedDrivers, optimization_mode, company, shift, parameter, string_param, choice, metadata}`), written to `drivers_and_routes.json` (+ per-profile `drivers_and_routes_solver_{mode}.json`), and returned. `GET /routes` reads that file back.
-4. Solver responses carry every field the legacy pipelines filled: `price_book_id` (pricebook nearest the farthest assigned user), driver vehicle details, user `shift_type`, top-level `company`/`shift`; `metadata` (engine/profile/solve_seconds/distance_source) is a solver addition. Output files are UTF-8 (older committed files were cp1252).
+1. `POST /assign-drivers/...` (in `app/features/assignment/routes.py`) is HTTP glue: it calls the **workflow** `workflows/assignment.py::run_assignment`, which fetches users/drivers once via `load_env_and_fetch_data` (`helpers/data/external_api.py` — a GET to `{API_URL}/{source_id}/{parameter}/{string_param}/{choice}` with a Bearer token).
+2. Dispatch (workflow):
+   - `safety == 1` in the API response overrides everything → `services/safety.py` — the same PyVRP solve as the profiles (gender-blind) plus a post-solve gender-pairing repair pass (swap/move/insert users until every route carrying a female has ≥ `min_male_required` males; females on still-unsafe routes are demoted to unassigned) and a male-first sequencing rule (a female is never the first pickup — the first male stays aboard for every later boarding; decided 2026-12-03). Unknown/missing-gender users are never assigned (decided 2026-12-03; the old hardcoded first-name fallback is gone)
+   - otherwise `ride_settings.pic_priority` (falling back to `drop_priority`): 1 → `capacity_optimization`, 2 → `balanced_optimization`, 3 → `road_aware_route_optimization`, anything else → `route_efficiency` (workflow relabels the default arm `route_efficiency_default`)
+3. Services return raw results (routes + unassigned pools + metadata). The workflow stamps `price_book_id` (pricebook zone nearest the farthest assigned user — `helpers/pricebook/calculator.py`), builds the standardized payload through the pydantic schemas (`schemas/assignment_response.py` — field declaration order = JSON key order), saves `drivers_and_routes.json` (+ per-profile `drivers_and_routes_solver_{mode}.json`), and logs metrics. `GET /routes` reads the main file back.
+4. `metadata` carries `engine/profile/solve_seconds/distance_source` (distance_source = the routing chain's best available engine, e.g. `google` or `haversine`). Output files are UTF-8.
 
-## Structure (MedicraftAI-style layout)
+## Structure (MedicraftAI layout — one feature)
 
 ```
-main.py                              FastAPI app + routers + lifespan (log session start); entry point "main:app"
-app/core/config.py                   paths, .env credentials, config.json (cached), office coords, solver profiles
+main.py                                   FastAPI app + single router + lifespan (log session start); entry point "main:app"
+app/core/
+  config.py                               paths, .env credentials, config.json (cached), office coords, solver + route_ordering accessors
+  config.json                             per-deployment values (moved beside its loader)
 app/infrastructure/
-  source_api.py                      load_env_and_fetch_data (external API client)
-  logging/logger.py, progress.py     session logger (logs/assignment_*.log), progress tracker
-  routing/                           OSRM → Google Routes matrix → haversine chain; cache/cache/point_distances.json
-  ordering/                          pickup-order layer: order_integration, solver_optimizer (TSP),
-                                     google_optimizer (Directions fallback), route_cache
+  logging/logger.py                       session logger (logs/assignment_*.log)
+  helpers → (none left: external_api moved under the feature)
 app/features/assignment/
-  routes.py                          /assign-drivers, /routes, /visualize
-  services/solver_pipeline.py        PyVRP global solve + per-profile entry points
-  services/safety.py                 safety mode: PyVRP solve + gender-pairing repair pass
-  helpers/                           response_standards, response_builder, geo, data_access, pricebook/
-app/features/pickup_order/
-  routes.py, models.py, helpers.py   /pickup_order, /pickup_orderV2 (pydantic v1 API — do not modernize)
+  routes.py                               HTTP glue: /assign-drivers, /routes, /visualize, /pickup_order, /pickup_orderV2
+  workflows/assignment.py                 THE orchestrator: fetch, dispatch, validate, pricebook stamping, response build/save,
+                                          pickup-order invocation, legacy per-profile entry points for the harness
+  schemas/
+    assignment_response.py                pydantic v1 response contract (Route / AssignedUser / UnassignedUser /
+                                          UnassignedDriver / AssignmentResponse)
+    pickup_order.py                       /pickup_order request/response models (v1 — do not modernize)
+  services/
+    solver.py                             PyVRP global solve (`run_solver_assignment`, `solve_instance`) — pure algorithm
+    safety.py                             same solve + gender-pairing repair pass + male-first sequencing — pure algorithm
+  helpers/
+    data/input_validation.py              validate_input_data (the input gatekeeper)
+    data/external_api.py                  external API client (Bearer GET)
+    response/builder.py                   assembles payloads via schemas; saves drivers_and_routes*.json; logs metrics
+    pricebook/calculator.py               pricebook nearest the farthest user → price_book_id (defaults to 1 on any gap)
+    pickup_order/transforms.py            pure transforms: V2 ↔ internal route dicts, models → internal dicts
+    routing/                              distance chain: Google matrix → haversine; cache/cache/point_distances.json
+      (__init__, base, chain, google_matrix, cache)
+    ordering/                             pickup sequencing: order_integration, solver_optimizer (TSP),
+                                          google_optimizer (Directions fallback), route_cache; cache/<company>/<algorithm>/
 ```
 
-No `__init__.py` at the `app/` top levels (implicit namespace packages); the moved `routing/`, `ordering/`, `pricebook/` packages keep theirs.
+No `__init__.py` at `app/` top levels (implicit namespace packages); `routing/`, `ordering/` keep theirs; `pricebook/` and the other helper folders are namespace packages.
 
 ## Caches
 
-- Pickup-order cache (`app/infrastructure/ordering/route_cache.py`): per company + algorithm under `app/infrastructure/ordering/cache/` (stale legacy-named subdirs were removed; `solver/` and `pickup_order_api/` remain).
-- Routing distance cache: `app/infrastructure/routing/cache/point_distances.json` with per-entry engine stamps.
-- The whole-result algorithm cache (`routesCache/`, `algorithm_cache.py`) was legacy-only and deleted; it was disabled in config anyway.
+- Pickup-order cache (`helpers/ordering/route_cache.py`): per company + algorithm under `helpers/ordering/cache/<company>/<algorithm>/route_cache.json` — **gitignored** (it holds user IDs + coordinates). `route_ordering.cache_retention_days` (30) is enforced on load: entries older than the window are pruned.
+- Routing distance cache: `helpers/routing/cache/point_distances.json` with per-entry engine stamps — **gitignored**. Size-capped (`cache_max_entries`, evicts oldest half at 50k) but has no expiry: a haversine answer stored while Google was down keeps being served.
+- **Google element budget:** the matrix engine bills ~$5/1,000 elements; `routing.google_element_budget` (1000) caps exposure per server session. Matrices larger than ~31×31 coords are declined wholesale and fall back to haversine — raise the budget (at real cost) if road truth is wanted on full-size runs.
+- The whole-result algorithm cache (`routesCache/`) was legacy-only and deleted.
 
-## Pickup ordering (app/infrastructure/ordering/)
+## Pickup ordering (helpers/ordering/)
 
-`OrderIntegration.apply_optimal_ordering` chains: cached orders → primary optimizer → fallback. `route_ordering.optimizer` picks the primary: `"solver"` (current default — TSP over the routing chain: free, cached, starts from the driver, ends at the office) or `"google"` (Directions-ordered, per-call billed). The fallback is the solver TSP too; the old office-start nearest-neighbor is only kept as `_optimize_single_route_fallback` for direct callers.
+`OrderIntegration.apply_optimal_ordering` chains: cached orders → primary optimizer → fallback. `route_ordering.optimizer` picks the primary — `"solver"` (default: TSP over the routing chain: free, cached, starts from the driver, ends at the office) or `"google"` (Directions-ordered, per-call billed). Config is read through `app/core/config.py::route_ordering_config()` (an earlier bug pointed at a nonexistent config path and silently used Google-first defaults — fixed). The fallback is the solver TSP too; the old office-start nearest-neighbor is only kept as `_optimize_single_route_fallback` for direct callers.
 
-## Solver pipeline (app/features/assignment/services/solver_pipeline.py)
+## Solver pipeline (services/solver.py)
 
-One PyVRP global solve: drivers are vehicle types (capacity, start depot = home, end depot = office), users are clients, distances from `app/infrastructure/routing/`. **Assignment policy: when total fleet capacity >= user count, every client is REQUIRED — nobody is dropped** (decided 2026-12-02); the drop penalty only applies when capacity is genuinely insufficient, in which case the solver drops the farthest users instead of failing. `solver.profiles` in config.json tunes each mode (fixed cost per used vehicle + drop penalty): capacity = high fixed cost (consolidate), balanced = low (spread), road_aware = same model as efficiency but road-truth matrix, route_efficiency = moderate, safety = defaults (tunable like any profile). `solver.enabled` gates nothing anymore (the solver is the only non-safety engine; the flag remains as a config switch read by `app/core/config.py::solver_enabled`). The safety mode calls `solve_instance` directly (sharing the km matrix) and then enforces the min-male pairing rule in a repair pass — see `services/safety.py`.
+One PyVRP global solve: drivers are vehicle types (capacity, start depot = home, end depot = office), users are clients, distances from `helpers/routing/`. **Assignment policy: when total fleet capacity >= user count, every client is REQUIRED — nobody is dropped** (decided 2026-12-02); the drop penalty only applies when capacity is genuinely insufficient, in which case the solver drops the farthest users instead of failing. `solver.profiles` in config.json tunes each mode (fixed cost per used vehicle + drop penalty): capacity = high fixed cost (consolidate), balanced = low (spread), road_aware = same model as efficiency but road-truth matrix, route_efficiency = moderate, safety = defaults (tunable like any profile). The safety mode calls `solve_instance` directly (sharing the km matrix) and then enforces the min-male pairing rule in a repair pass — see `services/safety.py`. The per-profile entry points the harness calls live in `workflows/assignment.py`.
 
 ## Gotchas
 
 - `uvicorn main:app` must stay the entry point (localTesting's run_and_view.py and deployment rely on it).
 - `string_param` can contain spaces (e.g. `Evening shift`) — URL-encode it when calling the API.
-- Each assignment run deletes the `drivers_and_routes*.json` output files first; `run_and_view.py` also clears `logs/assignment_*.log` — logs are per-session only (server session starts via FastAPI lifespan).
-- `pydantic` is pinned `<2` — the pickup_order models use the v1 API (`@validator`, `class Config`); do not modernize them and do not add `pydantic-settings`.
+- `pydantic` is pinned `<2` — the schemas (assignment_response, pickup_order) and pickup-order models use the v1 API (`@validator`, `root_validator`, `class Config`); do not modernize them and do not add `pydantic-settings`.
+- The response contract is the pydantic schema: field declaration order = JSON key order; `Optional` fields produce the legacy None-filling; malformed payloads raise → standard error response (stricter than the legacy warn-only behavior, deliberate).
+- `run_and_view.py` clears `logs/assignment_*.log` — logs are per-session only (server session starts via FastAPI lifespan).
 - The old CWD gotcha is retired: output files, config, `.env`, logs, and caches are all resolved from the project root via `app/core/config.py` regardless of CWD.
 - `localTesting/` is gitignored — the dashboard, goldens, and harness fixes never propagate to a deployed server copy automatically.
+- Runtime artifacts (output JSONs, both caches) are gitignored and hold user PII — never re-track them.

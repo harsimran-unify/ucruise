@@ -12,7 +12,6 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.infrastructure.logging.logger import start_session
 from app.features.assignment.routes import router as assignment_router
-from app.features.pickup_order.routes import router as pickup_order_router
 
 # Force UTF-8 stdio: this codebase prints emoji, which crashes with
 # UnicodeEncodeError on Windows when stdout is a pipe (cp1252 fallback)
@@ -40,7 +39,6 @@ app.add_middleware(
 )
 
 app.include_router(assignment_router)
-app.include_router(pickup_order_router)
 
 
 @app.get("/health")

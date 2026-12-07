@@ -2,7 +2,7 @@
 Safety pipeline — PyVRP solve + gender-pairing repair pass.
 
 Phase 1 reuses the exact solver core the four profiles use
-(solver_pipeline.solve_instance): drivers are vehicle types (capacity,
+(solver.solve_instance): drivers are vehicle types (capacity,
 home start depot, office end depot), users are clients, distances come
 from the RoutingChain (OSRM / Google / cached haversine). This replaces
 the former hand-rolled DBSCAN-cluster -> rescue -> merge heuristic chain
@@ -55,18 +55,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.core import config
 from app.infrastructure.logging.logger import get_logger
-from app.infrastructure.ordering.order_integration import get_order_integration
-from app.infrastructure.source_api import load_env_and_fetch_data
-from app.features.assignment.helpers.data_access import validate_input_data
-from app.features.assignment.helpers.pricebook.pricebook_calculator import calculate_pricebook_id
-from app.features.assignment.helpers.response_builder import (
-    build_standard_response,
-    create_error_response,
-    log_response_metrics,
-    save_standardized_response,
-)
+from app.features.assignment.helpers.ordering.order_integration import get_order_integration
+from app.features.assignment.helpers.routing import get_routing_chain
 # Same-package reuse of the solver core (records, global solve).
-from app.features.assignment.services.solver_pipeline import (
+from app.features.assignment.services.solver import (
     _driver_records,
     _user_records,
     solve_instance,
@@ -75,7 +67,6 @@ from app.features.assignment.services.solver_pipeline import (
 logger = get_logger()
 
 SAFETY_PROFILE_NAME = "safety"
-SAFETY_OUTPUT_FILE = "drivers_and_routes.json"
 
 
 # ================== CONFIGURATION ==================
@@ -349,203 +340,178 @@ def run_safety_assignment_simplified(source_id: str,
                                      string_param: str = "",
                                      choice: str = "",
                                      data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Safety mode: PyVRP solve (gender-blind) + gender-pairing repair.
+    """Safety mode algorithm: PyVRP solve (gender-blind) + gender-pairing
+    repair pass + male-first sequencing.
 
-    `data` may carry an already-fetched API payload (the HTTP dispatch
-    fetches once for mode selection); when omitted the payload is fetched.
+    `data` is REQUIRED — the workflow (workflows/assignment.py) fetches and
+    validates it. Returns the raw assignment result; the workflow stamps
+    pricebooks, builds the standard response, and saves files. Raises on
+    failure (the workflow converts that into a standard error response).
     """
-    start_time = time.time()
     logger.info(f"🛡️ Starting SAFETY assignment (solver + repair) for {source_id}")
 
-    try:
-        if data is None:
-            data = load_env_and_fetch_data(source_id, parameter, string_param, choice)
-        if not data:
-            raise ValueError("No data returned by the external API")
-        validate_input_data(data)
+    if not data:
+        raise ValueError("No data returned by the external API")
 
-        cfg = config.solver_config()
-        profile = config.solver_profile(SAFETY_PROFILE_NAME)
-        min_male, allow_female_only = _pairing_config()
-        logger.info(f"🛡️ Pairing rule: every route with a female needs "
-                    f">= {min_male} male(s) "
-                    f"(allow_female_only={allow_female_only})")
+    cfg = config.solver_config()
+    profile = config.solver_profile(SAFETY_PROFILE_NAME)
+    min_male, allow_female_only = _pairing_config()
+    logger.info(f"🛡️ Pairing rule: every route with a female needs "
+                f">= {min_male} male(s) "
+                f"(allow_female_only={allow_female_only})")
 
-        all_users = _user_records(data)
-        drivers = _driver_records(data)
-        office = config.office_coordinates(data)
-        if not all_users or not drivers:
-            raise ValueError(f"Empty instance: {len(all_users)} users, "
-                             f"{len(drivers)} drivers")
+    all_users = _user_records(data)
+    drivers = _driver_records(data)
+    office = config.office_coordinates(data)
+    if not all_users or not drivers:
+        raise ValueError(f"Empty instance: {len(all_users)} users, "
+                         f"{len(drivers)} drivers")
 
-        # Gender partition — unknown/missing gender is never assigned.
-        gmap = _gender_map(data)
-        assignable: List[Dict[str, Any]] = []
-        genders: List[str] = []
-        unassigned_users: List[Dict[str, Any]] = []
-        for u in all_users:
-            g = gmap.get(u["user_id"])
-            if g in ("female", "male"):
-                assignable.append(u)
-                genders.append(g)
-            else:
-                logger.warning(f"🛡️ User {u['user_id']}: unknown/missing "
-                               f"gender - never assigned (safety policy)")
-                unassigned_users.append(dict(u))
-
-        n = len(assignable)
-        solve_seconds = 0.0
-        routes_by_driver: List[List[int]] = [[] for _ in drivers]
-        dropped: set = set(range(n))
-        km_matrix: Optional[List[List[float]]] = None
-        stats: Dict[str, int] = {"swaps": 0, "moves": 0, "inserts": 0,
-                                 "demoted_females": 0,
-                                 "male_first_reorders": 0}
-
-        female_count = genders.count("female")
-        male_count = n - female_count
-
-        if n == 0 or (female_count > 0 and male_count == 0
-                      and not allow_female_only):
-            # Nobody to solve, or females that can never satisfy the rule.
-            logger.warning(f"🛡️ No viable assignment: {n} assignable users "
-                           f"(females={female_count}, males={male_count})")
-            unassigned_users.extend(dict(u) for u in assignable)
-            assignable = []
-            dropped = set()
+    # Gender partition — unknown/missing gender is never assigned.
+    gmap = _gender_map(data)
+    assignable: List[Dict[str, Any]] = []
+    genders: List[str] = []
+    unassigned_users: List[Dict[str, Any]] = []
+    for u in all_users:
+        g = gmap.get(u["user_id"])
+        if g in ("female", "male"):
+            assignable.append(u)
+            genders.append(g)
         else:
-            # Same matrix the solve uses, shared with the repair pass.
-            from app.infrastructure.routing import get_routing_chain
-            chain = get_routing_chain()
-            coords = [(u["latitude"], u["longitude"]) for u in assignable] + \
-                     [(d["latitude"], d["longitude"]) for d in drivers] + [office]
-            km_matrix = chain.matrix_km(coords)
+            logger.warning(f"🛡️ User {u['user_id']}: unknown/missing "
+                           f"gender - never assigned (safety policy)")
+            unassigned_users.append(dict(u))
 
-            t0 = time.time()
-            routes_by_driver, dropped_list = solve_instance(
-                assignable, drivers, office, profile,
-                float(cfg.get("runtime_seconds", 3.0)),
-                int(cfg.get("seed", 1)), km_matrix=km_matrix)
-            solve_seconds = time.time() - t0
-            logger.info(f"🛡️ PyVRP solved in {solve_seconds:.2f}s: "
-                        f"{n - len(dropped_list)} assigned, "
-                        f"{len(dropped_list)} dropped")
+    n = len(assignable)
+    solve_seconds = 0.0
+    routes_by_driver: List[List[int]] = [[] for _ in drivers]
+    dropped: set = set(range(n))
+    km_matrix: Optional[List[List[float]]] = None
+    stats: Dict[str, int] = {"swaps": 0, "moves": 0, "inserts": 0,
+                             "demoted_females": 0,
+                             "male_first_reorders": 0}
 
-            routes_by_driver, dropped, demoted, stats = repair_gender_pairing(
-                routes_by_driver, dropped_list, genders,
-                [d["capacity"] for d in drivers], km_matrix, n,
-                min_male, allow_female_only)
-            if demoted:
-                unassigned_users.extend(dict(assignable[i]) for i in demoted)
-            logger.info(f"🛡️ Repair done: {stats['swaps']} swaps, "
-                        f"{stats['moves']} moves, {stats['inserts']} inserts, "
-                        f"{stats['demoted_females']} demoted")
+    female_count = genders.count("female")
+    male_count = n - female_count
 
-        routes: List[Dict[str, Any]] = []
-        used_drivers = set()
-        for d_idx, stops in enumerate(routes_by_driver):
-            if not stops:
-                continue
-            d = drivers[d_idx]
-            used_drivers.add(d_idx)
-            assigned = []
-            for rank, c_idx in enumerate(stops, 1):
-                u = dict(assignable[c_idx])
-                u["pickup_order"] = rank
-                assigned.append(u)
-            route = {
-                "driver_id": d["driver_id"],
-                "vehicle_id": d["vehicle_id"],
-                "latitude": d["latitude"],
-                "longitude": d["longitude"],
-                "capacity": d["capacity"],
-                "first_name": d.get("first_name"),
-                "last_name": d.get("last_name"),
-                "email": d.get("email"),
-                "vehicle_name": d.get("vehicle_name"),
-                "vehicle_no": d.get("vehicle_no"),
-                "chasis_no": d.get("chasis_no"),
-                "color": d.get("color"),
-                "registration_no": d.get("registration_no"),
-                "shift_type_id": d.get("shift_type_id"),
-                "assigned_users": assigned,
-            }
-            route["price_book_id"] = calculate_pricebook_id(
-                route=route, data=data,
-                company_lat=office[0], company_lon=office[1], logger=logger)
-            routes.append(route)
+    if n == 0 or (female_count > 0 and male_count == 0
+                  and not allow_female_only):
+        # Nobody to solve, or females that can never satisfy the rule.
+        logger.warning(f"🛡️ No viable assignment: {n} assignable users "
+                       f"(females={female_count}, males={male_count})")
+        unassigned_users.extend(dict(u) for u in assignable)
+        assignable = []
+        dropped = set()
+    else:
+        # Same matrix the solve uses, shared with the repair pass.
+        chain = get_routing_chain()
+        coords = [(u["latitude"], u["longitude"]) for u in assignable] + \
+                 [(d["latitude"], d["longitude"]) for d in drivers] + [office]
+        km_matrix = chain.matrix_km(coords)
 
-        # Everyone still dropped by the solver joins the unassigned pool.
-        unassigned_users.extend(dict(assignable[i]) for i in sorted(dropped))
-        unassigned_drivers = [dict(drivers[d_idx])
-                              for d_idx in range(len(drivers))
-                              if d_idx not in used_drivers]
+        t0 = time.time()
+        routes_by_driver, dropped_list = solve_instance(
+            assignable, drivers, office, profile,
+            float(cfg.get("runtime_seconds", 3.0)),
+            int(cfg.get("seed", 1)), km_matrix=km_matrix)
+        solve_seconds = time.time() - t0
+        logger.info(f"🛡️ PyVRP solved in {solve_seconds:.2f}s: "
+                    f"{n - len(dropped_list)} assigned, "
+                    f"{len(dropped_list)} dropped")
 
-        # Road-truth ordering on top of the final sequences (same layer the
-        # solver profiles use; "safety" keeps its own ordering cache).
-        try:
-            integration = get_order_integration(db_name=source_id,
-                                                algorithm_name="safety")
-            routes = integration.apply_optimal_ordering(
-                routes, office[0], office[1])
-        except Exception as order_error:
-            logger.warning(f"Ordering layer skipped ({order_error}); "
-                           "keeping solver sequences")
+        routes_by_driver, dropped, demoted, stats = repair_gender_pairing(
+            routes_by_driver, dropped_list, genders,
+            [d["capacity"] for d in drivers], km_matrix, n,
+            min_male, allow_female_only)
+        if demoted:
+            unassigned_users.extend(dict(assignable[i]) for i in demoted)
+        logger.info(f"🛡️ Repair done: {stats['swaps']} swaps, "
+                    f"{stats['moves']} moves, {stats['inserts']} inserts, "
+                    f"{stats['demoted_females']} demoted")
 
-        # Safety sequencing: no female is ever the first pickup on a mixed
-        # route (a male boards first and stays aboard for every pickup).
-        if routes and assignable and km_matrix is not None:
-            id_to_idx = {str(u["user_id"]): i
-                         for i, u in enumerate(assignable)}
-            driver_idx_by_id = {d["driver_id"]: i
-                                for i, d in enumerate(drivers)}
-            stats["male_first_reorders"] = enforce_male_first_pickup(
-                routes, gmap, id_to_idx, driver_idx_by_id, km_matrix, n)
+    routes: List[Dict[str, Any]] = []
+    used_drivers = set()
+    for d_idx, stops in enumerate(routes_by_driver):
+        if not stops:
+            continue
+        d = drivers[d_idx]
+        used_drivers.add(d_idx)
+        assigned = []
+        for rank, c_idx in enumerate(stops, 1):
+            u = dict(assignable[c_idx])
+            u["pickup_order"] = rank
+            assigned.append(u)
+        route = {
+            "driver_id": d["driver_id"],
+            "vehicle_id": d["vehicle_id"],
+            "latitude": d["latitude"],
+            "longitude": d["longitude"],
+            "capacity": d["capacity"],
+            "first_name": d.get("first_name"),
+            "last_name": d.get("last_name"),
+            "email": d.get("email"),
+            "vehicle_name": d.get("vehicle_name"),
+            "vehicle_no": d.get("vehicle_no"),
+            "chasis_no": d.get("chasis_no"),
+            "color": d.get("color"),
+            "registration_no": d.get("registration_no"),
+            "shift_type_id": d.get("shift_type_id"),
+            "assigned_users": assigned,
+        }
+        routes.append(route)
 
-        assigned_total = sum(len(r["assigned_users"]) for r in routes)
-        logger.info(f"🛡️ Safety assignment complete: {len(routes)} routes, "
-                    f"{assigned_total} assigned, "
-                    f"{len(unassigned_users)} unassigned")
+    # Everyone still dropped by the solver joins the unassigned pool.
+    unassigned_users.extend(dict(assignable[i]) for i in sorted(dropped))
+    unassigned_drivers = [dict(drivers[d_idx])
+                          for d_idx in range(len(drivers))
+                          if d_idx not in used_drivers]
 
-        execution_time = time.time() - start_time
-        response = build_standard_response(
-            status="true",
-            execution_time=execution_time,
-            routes=routes,
-            unassigned_users=unassigned_users,
-            unassigned_drivers=unassigned_drivers,
-            optimization_mode="female_safety",
-            parameter=parameter,
-            company=data.get("company"),
-            shift=data.get("shift"),
-            string_param=string_param,
-            choice=choice,
-            metadata={
-                "engine": "pyvrp+safety_repair",
-                "profile": profile,
-                "solve_seconds": round(solve_seconds, 3),
-                "distance_source": "routing_chain",
-                "pairing": {
-                    "min_male_required": min_male,
-                    "allow_female_only": allow_female_only,
-                },
-                "repair": stats,
-            },
-        )
-        save_standardized_response(response, SAFETY_OUTPUT_FILE)
-        log_response_metrics(response, "female_safety")
-        return response
+    # Road-truth ordering on top of the final sequences (same layer the
+    # solver profiles use; "safety" keeps its own ordering cache).
+    try:
+        integration = get_order_integration(db_name=source_id,
+                                            algorithm_name="safety")
+        routes = integration.apply_optimal_ordering(
+            routes, office[0], office[1])
+    except Exception as order_error:
+        logger.warning(f"Ordering layer skipped ({order_error}); "
+                       "keeping solver sequences")
 
-    except Exception as e:
-        logger.error(f"Safety assignment failed: {e}", exc_info=True)
-        return create_error_response(
-            error_message=f"Safety assignment failed: {e}",
-            execution_time=time.time() - start_time,
-            optimization_mode="female_safety",
-            parameter=parameter,
-            string_param=string_param,
-            choice=choice,
-        )
+    # Safety sequencing: no female is ever the first pickup on a mixed
+    # route (a male boards first and stays aboard for every pickup).
+    if routes and assignable and km_matrix is not None:
+        id_to_idx = {str(u["user_id"]): i
+                     for i, u in enumerate(assignable)}
+        driver_idx_by_id = {d["driver_id"]: i
+                            for i, d in enumerate(drivers)}
+        stats["male_first_reorders"] = enforce_male_first_pickup(
+            routes, gmap, id_to_idx, driver_idx_by_id, km_matrix, n)
+
+    assigned_total = sum(len(r["assigned_users"]) for r in routes)
+    logger.info(f"🛡️ Safety assignment complete: {len(routes)} routes, "
+                f"{assigned_total} assigned, "
+                f"{len(unassigned_users)} unassigned")
+
+    metadata = {
+        "engine": "pyvrp+safety_repair",
+        "profile": profile,
+        "solve_seconds": round(solve_seconds, 3),
+        "distance_source": get_routing_chain().best_engine_name(),
+        "pairing": {
+            "min_male_required": min_male,
+            "allow_female_only": allow_female_only,
+        },
+        "repair": stats,
+    }
+    return {
+        "mode": "female_safety",
+        "routes": routes,
+        "unassigned_users": unassigned_users,
+        "unassigned_drivers": unassigned_drivers,
+        "metadata": metadata,
+        "company": data.get("company"),
+        "shift": data.get("shift"),
+    }
 
 
 def run_assignment_safety(source_id: str, parameter: int = 1,

@@ -9,6 +9,7 @@ import time
 from typing import List, Dict, Any, Optional, Tuple
 from dotenv import load_dotenv
 from app.infrastructure.logging.logger import get_logger
+from app.features.assignment.helpers.routing.base import haversine_km
 
 logger = get_logger()
 
@@ -105,10 +106,10 @@ class GoogleRouteOptimizer:
 
         if len(user_positions) == 1:
             # Single user - simple route from office to user and back
-            distance_km = self._haversine_distance(office_pos[0], office_pos[1],
-                                                  user_positions[0][0], user_positions[0][1])
-            distance_km += self._haversine_distance(user_positions[0][0], user_positions[0][1],
-                                                  office_pos[0], office_pos[1])
+            distance_km = haversine_km(office_pos[0], office_pos[1],
+                                       user_positions[0][0], user_positions[0][1])
+            distance_km += haversine_km(user_positions[0][0], user_positions[0][1],
+                                        office_pos[0], office_pos[1])
             return {
                 "ordered_indices": [0],
                 "total_distance_km": round(distance_km, 2),
@@ -190,23 +191,6 @@ class GoogleRouteOptimizer:
         except (KeyError, IndexError, ValueError) as e:
             logger.error(f"Error parsing Google API response: {e}")
             raise Exception(f"Error parsing Google API response: {e}")
-
-    def _haversine_distance(self, lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-        """Calculate haversine distance between two points (fallback)"""
-        import math
-
-        # Convert decimal degrees to radians
-        lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
-
-        # Haversine formula
-        dlat = lat2 - lat1
-        dlon = lon2 - lon1
-        a = math.sin(dlat / 2)**2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2)**2
-        c = 2 * math.asin(math.sqrt(a))
-
-        # Radius of earth in kilometers
-        r = 6371
-        return c * r
 
     def is_enabled(self) -> bool:
         """Check if Google API optimizer is enabled and configured"""

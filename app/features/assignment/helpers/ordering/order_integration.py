@@ -5,10 +5,10 @@ Integrates smart route ordering with Google API and caching into all algorithms.
 Provides a unified interface for applying optimal pickup sequences.
 """
 
-import json
-import os
 from typing import List, Dict, Any, Tuple
+from app.core import config as app_config
 from app.infrastructure.logging.logger import get_logger
+from app.features.assignment.helpers.routing.base import haversine_km
 
 from .route_cache import RouteCache, apply_cached_orders
 from .google_optimizer import get_google_optimizer, batch_optimize_routes, read_user_coordinates
@@ -52,20 +52,9 @@ class OrderIntegration:
                    f"Google: {self.google_enabled}, Fallback: {self.fallback_enabled}, Optimizer: {self.optimizer}")
 
     def _load_config(self) -> Dict[str, Any]:
-        """Load configuration from config.json"""
-        try:
-            # Find config file in project root directory
-            # Get the directory containing the current file (ordering/)
-            current_dir = os.path.dirname(os.path.abspath(__file__))
-            # Go up one level to project root
-            project_root = os.path.dirname(current_dir)
-            config_path = os.path.join(project_root, 'config.json')
-
-            with open(config_path) as f:
-                return json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError) as e:
-            logger.warning(f"Could not load config.json: {e}. Using defaults.")
-            return {"route_ordering": {}}
+        """Route-ordering configuration via app.core.config (the only module
+        that opens config.json)."""
+        return {"route_ordering": app_config.route_ordering_config()}
 
     def apply_optimal_ordering(self, routes: List[Dict[str, Any]], office_lat: float, office_lon: float) -> List[Dict[str, Any]]:
         """
@@ -250,7 +239,7 @@ class OrderIntegration:
 
             for i, user in enumerate(remaining_users):
                 user_pos = read_user_coordinates(user)
-                distance = self._haversine_distance(
+                distance = haversine_km(
                     current_pos[0], current_pos[1],
                     user_pos[0], user_pos[1]
                 )
@@ -276,7 +265,7 @@ class OrderIntegration:
 
         # Add distance from last user back to office (complete round trip)
         if ordered_users:
-            total_distance += self._haversine_distance(
+            total_distance += haversine_km(
                 current_pos[0], current_pos[1],
                 office_lat, office_lon
             )
@@ -291,23 +280,6 @@ class OrderIntegration:
                     f"{total_distance:.2f}km")
 
         return enhanced_route
-
-    def _haversine_distance(self, lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-        """Calculate haversine distance between two points"""
-        import math
-
-        # Convert decimal degrees to radians
-        lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
-
-        # Haversine formula
-        dlat = lat2 - lat1
-        dlon = lon2 - lon1
-        a = math.sin(dlat / 2)**2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2)**2
-        c = 2 * math.asin(math.sqrt(a))
-
-        # Radius of earth in kilometers
-        r = 6371
-        return c * r
 
     def get_ordering_stats(self) -> Dict[str, Any]:
         """Get statistics about ordering system usage"""
