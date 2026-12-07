@@ -13,7 +13,7 @@ These models ARE the response contract:
   - free-text fields are Optional[Any] so values pass through exactly as
     the legacy creators kept them.
 
-app/features/assignment/helpers/response/builder.py assembles payloads
+app/features/assignment/helpers/data/output_builder.py assembles payloads
 through these models.
 """
 

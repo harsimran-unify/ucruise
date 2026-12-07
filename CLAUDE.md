@@ -39,7 +39,7 @@ uv run python localTesting/diff_parity.py localTesting/baseline/golden_capacity.
 
 (par files: golden_route_efficiency ↔ `drivers_and_routes_solver_route_efficiency.json`, golden_balance ↔ `..._balanced_optimization.json`, golden_road ↔ `..._road_aware_route_optimization.json`.)
 
-There is no test suite or linter (an httpx dev-dependency enables FastAPI's TestClient for ad-hoc checks). Verification is manual: inspect the API response, `logs/assignment_*.log`, and the dashboard at `http://localhost:5000/visualize` (served from `localTesting/visualize.html` — its ALGORITHM sidebar loads `/routes-all`, switches per-mode results in memory, and triggers `/assign-drivers-all` on the local_server wrapper). Note: `localTesting/` is gitignored — dashboard/harness fixes don't reach the server copy automatically. `localTesting/compare_orderings.py --regenerate-basemap` is dead (it needed networkx + the deleted GraphML).
+There is no test suite or linter (an httpx dev-dependency enables FastAPI's TestClient for ad-hoc checks). Verification is manual: inspect the API response, `logs/assignment_*.log`, and the dashboard at `http://localhost:5000/visualize` (served from `localTesting/visualize.html` — its ALGORITHM sidebar loads `/routes-all`, switches per-mode results in memory, and triggers `/assign-drivers-all` on the local_server wrapper). Note: `localTesting/` is gitignored — dashboard/harness fixes don't reach the server copy automatically.
 
 Key endpoints: `POST /assign-drivers/{source_id}/{parameter}/{string_param}/{choice}` (main assignment), `GET /routes` (last result), `GET /health`. The former `/pickup_order` + `/pickup_orderV2` endpoints were removed (2026-12-07) — pickup sequencing now happens only inside the assignment flow via the ordering layer. Locally only: `localTesting/local_server.py` wraps `main:app` with `/assign-drivers-all` (runs safety + all four solver profiles on the same parameters) and `/routes-all` — run via `localTesting/run_and_view.py`; never deployed.
 
@@ -82,7 +82,7 @@ app/features/assignment/
   helpers/
     data/input_validation.py              validate_input_data (the input gatekeeper)
     data/external_api.py                  external API client (Bearer GET)
-    response/builder.py                   assembles payloads via schemas; saves drivers_and_routes*.json; logs metrics
+    data/output_builder.py                assembles payloads via schemas; saves drivers_and_routes*.json; logs metrics
     pricebook/calculator.py               pricebook nearest the farthest user → price_book_id (defaults to 1 on any gap)
     routing/                              distance chain: Google matrix → haversine; cache/cache/point_distances.json
       (__init__, base, chain, google_matrix, cache)
