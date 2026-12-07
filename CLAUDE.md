@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A FastAPI service (ucruise) that assigns office-commute users to drivers, optimizes the routes, and sequences pickups. Users/drivers come from an external API; fine-grained pickup ordering uses the routing engine chain (Google Routes matrix → haversine, with Google Directions as the ordering fallback).
+A FastAPI service (ucruise) that assigns office-commute users to drivers, optimizes the routes, and sequences pickups. Users/drivers come from an external API; fine-grained pickup ordering is a TSP over the routing engine chain (Google Routes matrix → haversine).
 
 One assignment engine: a **PyVRP global solve** (per-mode profiles) plus a safety mode that reuses that same solver core with a post-solve gender-pairing repair pass. The layering follows the MedicraftAI layout: **routes = HTTP glue, workflows = orchestration, services = algorithms, schemas = pydantic contracts, helpers = shared support** — one feature package (`app/features/assignment/`), no cross-feature imports.
 
@@ -46,7 +46,7 @@ Key endpoints: `POST /assign-drivers/{source_id}/{parameter}/{string_param}/{cho
 ## Configuration
 
 - `.env` at project root (gitignored): `API_URL`, `API_AUTH_TOKEN` (external data API), `GOOGLE_MAPS_API_KEY`.
-- `config.json` lives in **`app/core/`**, beside its only reader `app/core/config.py` (`git mv`'d from the project root; golden-regeneration edits go there now). Contents: `office_latitude/longitude`, `mode_configs.female_safety_optimization` (`min_male_required_for_female_safety`, `allow_female_only_assignment`), `solver` (enabled flag, runtime_seconds, seed, drop_penalty_km, vehicle_fixed_cost_km, `profiles` per mode incl. `safety`), `routing` (`engines: ["google", "haversine"]`, google budget/throttle, cache settings), `route_ordering` (optimizer, cache flag, retention days). All paths/config resolve through `app/core/config.py` (project-root-anchored via `__file__`, so CWD no longer matters) — **no other module opens config.json**.
+- `config.json` lives in **`app/core/`**, beside its only reader `app/core/config.py` (`git mv`'d from the project root; golden-regeneration edits go there now). Contents: `office_latitude/longitude`, `mode_configs.female_safety_optimization` (`min_male_required_for_female_safety`, `allow_female_only_assignment`), `solver` (enabled flag, runtime_seconds, seed, drop_penalty_km, vehicle_fixed_cost_km, `profiles` per mode incl. `safety`), `routing` (`engines: ["google", "haversine"]`, google budget/throttle, cache settings), `route_ordering` (cache flag, retention days — the optimizer switch is gone; solver TSP is the only ordering optimizer). All paths/config resolve through `app/core/config.py` (project-root-anchored via `__file__`, so CWD no longer matters) — **no other module opens config.json**.
 - The legacy clustering/merging knobs are gone with the legacy pipelines.
 
 ## Assignment flow (main.py → workflows/assignment.py)
@@ -85,8 +85,8 @@ app/features/assignment/
     pricebook/calculator.py               pricebook nearest the farthest user → price_book_id (defaults to 1 on any gap)
     routing/                              distance chain: Google matrix → haversine; cache/cache/point_distances.json
       (__init__, base, chain, google_matrix, cache)
-    ordering/                             pickup sequencing: order_integration, solver_optimizer (TSP),
-                                          google_optimizer (Directions fallback), route_cache; cache/<company>/<algorithm>/
+    ordering/                             pickup sequencing: order_integration, solver_optimizer (TSP — the only
+                                          optimizer), route_cache; cache/<company>/<algorithm>/
 ```
 
 No `__init__.py` at `app/` top levels (implicit namespace packages); `routing/`, `ordering/` keep theirs; `pricebook/` and the other helper folders are namespace packages.
@@ -100,7 +100,7 @@ No `__init__.py` at `app/` top levels (implicit namespace packages); `routing/`,
 
 ## Pickup ordering (helpers/ordering/)
 
-`OrderIntegration.apply_optimal_ordering` chains: cached orders → primary optimizer → fallback. `route_ordering.optimizer` picks the primary — `"solver"` (default: TSP over the routing chain: free, cached, starts from the driver, ends at the office) or `"google"` (Directions-ordered, per-call billed). Config is read through `app/core/config.py::route_ordering_config()` (an earlier bug pointed at a nonexistent config path and silently used Google-first defaults — fixed). The fallback is the solver TSP too; the old office-start nearest-neighbor is only kept as `_optimize_single_route_fallback` for direct callers.
+Solver TSP only — the Google Directions optimizer was removed (2026-12-07; per-call billed, and until that day the old config bug made it silently primary). `OrderIntegration.apply_optimal_ordering` chains: cached orders → solver TSP over the routing chain (free, cached, starts from the driver, ends at the office); routes the TSP can't order keep their solver-assigned order (`ordering_source: solver_failed`/`solver_skipped`). Config is read through `app/core/config.py::route_ordering_config()` (an earlier bug pointed at a nonexistent config path — fixed); `route_ordering` holds only `enable_route_cache` + `cache_retention_days`.
 
 ## Solver pipeline (services/solver.py)
 

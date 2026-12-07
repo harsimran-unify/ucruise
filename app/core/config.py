@@ -51,11 +51,11 @@ SOLVER_DEFAULTS = {
 }
 SOLVER_PROFILE_DEFAULT = {"drop_penalty_km": 40.0, "vehicle_fixed_cost_km": 6.0}
 
+# Solver TSP is the only pickup-ordering optimizer (the Google Directions
+# optimizer was removed 2026-12-07), so route_ordering carries no optimizer
+# switch — just the cache policy.
 ROUTE_ORDERING_DEFAULTS = {
-    "optimizer": "solver",
     "enable_route_cache": False,
-    "enable_google_optimization": True,
-    "fallback_to_haversine": True,
     "cache_retention_days": 30,
 }
 

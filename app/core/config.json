@@ -30,18 +30,7 @@
     "max_reasonable_ratio": 3.0
   },
   "route_ordering": {
-    "optimizer": "solver",
-    "enable_google_optimization": true,
-    "google_api_rate_limit": 100,
-    "cache_retention_days": 30,
-    "route_cache_file": "route_cache.json",
     "enable_route_cache": false,
-    "pickup_order_tolerance_minutes": 5,
-    "fallback_to_haversine": true,
-    "ordering_cache_version": 1,
-    "google_directions_api_url": "https://maps.googleapis.com/maps/api/directions/json",
-    "batch_optimization": true,
-    "max_batch_size": 10,
-    "cache_cleanup_interval_hours": 24
+    "cache_retention_days": 30
   }
 }
