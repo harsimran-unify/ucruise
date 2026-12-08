@@ -12,6 +12,9 @@ from fastapi.responses import FileResponse, HTMLResponse
 
 from app.core import config
 from app.features.assignment.workflows.assignment import run_assignment
+from app.infrastructure.logging.logger import get_logger
+
+logger = get_logger()
 
 router = APIRouter()
 
@@ -50,7 +53,8 @@ def get_routes():
                         "message": "No valid data found in drivers_and_routes.json"
                     }
         except (json.JSONDecodeError, Exception) as e:
-            print(f"Error reading drivers_and_routes.json: {e}")
+            logger.error(f"Error reading drivers_and_routes.json: {e}",
+                         exc_info=True)
 
     # Return empty but valid response
     return {

@@ -326,8 +326,8 @@ def enforce_male_first_pickup(routes: List[Dict[str, Any]],
         for rank, u in enumerate(route["assigned_users"], 1):
             u["pickup_order"] = rank
         reordered += 1
-        logger.info(f"🛡️ Sequencing: route {route.get('driver_id')} first "
-                    f"pickup moved to a male (+{best_km:.2f} km route)")
+        logger.debug(f"🛡️ Sequencing: route {route.get('driver_id')} first "
+                     f"pickup moved to a male (+{best_km:.2f} km route)")
 
     return reordered
 
@@ -381,7 +381,7 @@ def run_safety_assignment_simplified(source_id: str,
     response, and saves files. Raises on failure (the workflow converts
     that into a standard error response).
     """
-    logger.info(f"🛡️ Starting SAFETY assignment (solver + repair) for {source_id}")
+    logger.debug(f"🛡️ Starting SAFETY assignment (solver + repair) for {source_id}")
 
     if not data:
         raise ValueError("No data returned by the external API")
@@ -389,9 +389,9 @@ def run_safety_assignment_simplified(source_id: str,
     cfg = config.solver_config()
     profile = config.solver_profile(SAFETY_PROFILE_NAME)
     min_male, allow_female_only = _pairing_config()
-    logger.info(f"🛡️ Pairing rule: every route with a female needs "
-                f">= {min_male} male(s) "
-                f"(allow_female_only={allow_female_only})")
+    logger.debug(f"🛡️ Pairing rule: every route with a female needs "
+                 f">= {min_male} male(s) "
+                 f"(allow_female_only={allow_female_only})")
 
     all_users = _user_records(data)
     drivers = _driver_records(data)

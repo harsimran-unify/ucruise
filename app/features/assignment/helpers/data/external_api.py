@@ -84,24 +84,16 @@ def load_env_and_fetch_data(source_id: str,
     if safety_flag == 1:
         # Safety flag is set to 1 - force safety algorithm regardless of ride settings
         algorithm_priority = 2  # Safety algorithm priority
-        logger.info(f"🔒 SAFETY FLAG DETECTED (safety=1) - Forcing safety algorithm regardless of ride settings")
     else:
         # Safety flag is 0 or missing - use ride settings as before
         algorithm_priority = pic_priority if pic_priority is not None else drop_priority
-        logger.info(f"📊 Using ride_settings for algorithm selection (safety={safety_flag})")
 
     data["_algorithm_priority"] = algorithm_priority
     data["_safety_flag"] = safety_flag
 
-    # Log the data structure for debugging
-    logger.info(f"📊 API Response structure:")
-    logger.info(f"   - users: {len(data.get('users', []))}")
-    logger.info(
-        f"   - driversUnassigned: {len(data.get('driversUnassigned', []))}")
-    logger.info(
-        f"   - driversAssigned: {len(data.get('driversAssigned', []))}")
-    logger.info(f"   - ride_settings: {ride_settings}")
-    logger.info(f"   - safety flag: {safety_flag}")
-    logger.info(f"   - final algorithm priority: {algorithm_priority} ({'SAFETY ALGORITHM' if safety_flag == 1 else 'REGULAR ALGORITHM'})")
+    logger.info(f"📊 Fetched {len(data.get('users', []))} users, "
+                f"{len(data.get('driversUnassigned', []))} unassigned + "
+                f"{len(data.get('driversAssigned', []))} assigned drivers | "
+                f"safety={safety_flag} priority={algorithm_priority}")
 
     return data

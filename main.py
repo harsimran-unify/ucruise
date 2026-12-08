@@ -7,23 +7,26 @@ Run from the project root:  uv run uvicorn main:app --host 0.0.0.0 --port 5000
 import sys
 from contextlib import asynccontextmanager
 
+# Force UTF-8 stdio BEFORE any app import: this codebase logs emoji, which
+# crashes with UnicodeEncodeError when stdout is a cp1252 pipe/redirect (or
+# ASCII under LANG=C). The logger reconfigures stdout too, in case it is
+# used without this entry point; this also covers stderr.
+if sys.stdout and hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace', line_buffering=True)
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace', line_buffering=True)
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.infrastructure.logging.logger import start_session
 from app.features.assignment.routes import router as assignment_router
 
-# Force UTF-8 stdio: this codebase prints emoji, which crashes with
-# UnicodeEncodeError on Windows when stdout is a pipe (cp1252 fallback)
-if sys.stdout and hasattr(sys.stdout, 'reconfigure'):
-    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # One log session per server run (clears logs/assignment_*.log, starts
-    # the session file) — previously done at legacy-module import time.
+    # Logging goes to stdout (uvicorn.log in production via the deploy
+    # redirect; the console in dev). start_session() only ensures the
+    # session logger exists — no log files are managed anymore.
     start_session()
     yield
 

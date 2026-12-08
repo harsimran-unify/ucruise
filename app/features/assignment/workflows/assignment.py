@@ -127,6 +127,9 @@ def run_assignment(source_id: str,
         choice = " "  # Use space instead of empty string
 
     started = time.time()
+    mode = "unknown"  # set at dispatch below; pre-initialized so the outer guard can log it
+    logger.info(f"📥 Assignment request: source_id={source_id} parameter={parameter} "
+                f"string_param='{string_param}' choice='{choice}'")
     try:
         # Fetch once for mode selection; only data-fetch failures fall back
         # to the default profile run (which re-fetches and surfaces the
@@ -135,13 +138,14 @@ def run_assignment(source_id: str,
         try:
             data = load_env_and_fetch_data(source_id, parameter, string_param, choice)
         except Exception as api_error:
-            print(f"⚠️ API error, using default algorithm: {api_error}")
+            logger.warning(f"⚠️ External API fetch failed ({api_error}); "
+                           "falling back to default profile", exc_info=True)
 
         if data is not None and data.get("safety", 0) == 1:
             # Safety flag overrides everything: the same PyVRP solve as the
             # profiles, plus a post-solve gender-pairing repair pass (the
             # pairing rule itself is not expressible in PyVRP's model).
-            print("🔒 SAFETY FLAG DETECTED (safety=1) - Running safety algorithm (override)")
+            logger.info("🔒 SAFETY FLAG DETECTED (safety=1) - Running safety algorithm (override)")
             return _run_safety_arm(source_id, parameter, string_param, choice,
                                    data, started)
 
@@ -152,9 +156,8 @@ def run_assignment(source_id: str,
             if priority is None:
                 priority = ride_settings.get("drop_priority")
 
-        print(f"🤖 Detected algorithm priority: {priority}")
         mode = PRIORITY_MODES.get(priority, "route_efficiency")
-        print(f"🧩 Using SOLVER profile: {mode}")
+        logger.info(f"🧩 Priority {priority} → solver profile: {mode}")
 
         try:
             if data is None:
@@ -166,6 +169,8 @@ def run_assignment(source_id: str,
             office = config.office_coordinates(data)
             result["routes"] = _order_pickups(result["routes"], office)
         except Exception as run_error:
+            logger.error(f"❌ Solver assignment failed (source_id={source_id}, "
+                         f"mode={mode}): {run_error}", exc_info=True)
             return create_error_response(
                 error_message=f"Solver assignment failed: {run_error}",
                 execution_time=time.time() - started,
@@ -187,6 +192,8 @@ def run_assignment(source_id: str,
 
     except Exception as e:
         # Last-resort guard: never let orchestration errors escape as HTTP 500
+        logger.error(f"❌ Assignment failed (source_id={source_id}, "
+                     f"mode={mode}): {e}", exc_info=True)
         return create_error_response(
             error_message=f"Assignment failed: {e}",
             execution_time=time.time() - started,
@@ -211,6 +218,8 @@ def _run_safety_arm(source_id: str,
         result["routes"] = _order_pickups(result["routes"], office)
         result = safety.apply_male_first_sequencing(result, data, office)
     except Exception as run_error:
+        logger.error(f"❌ Safety assignment failed (source_id={source_id}): "
+                     f"{run_error}", exc_info=True)
         return create_error_response(
             error_message=f"Safety assignment failed: {run_error}",
             execution_time=time.time() - started,
@@ -245,6 +254,8 @@ def run_safety_assignment(source_id: str, parameter: int = 1,
         result["routes"] = _order_pickups(result["routes"], office)
         result = safety.apply_male_first_sequencing(result, data, office)
     except Exception as run_error:
+        logger.error(f"❌ Safety assignment failed (source_id={source_id}): "
+                     f"{run_error}", exc_info=True)
         return create_error_response(
             error_message=f"Safety assignment failed: {run_error}",
             execution_time=time.time() - started,
@@ -276,6 +287,8 @@ def _run_solver_profile(source_id: str,
         office = config.office_coordinates(data)
         result["routes"] = _order_pickups(result["routes"], office)
     except Exception as run_error:
+        logger.error(f"❌ Solver assignment failed (source_id={source_id}, "
+                     f"mode={mode}): {run_error}", exc_info=True)
         return create_error_response(
             error_message=f"Solver assignment failed: {run_error}",
             execution_time=time.time() - started,

@@ -215,7 +215,7 @@ def run_solver_assignment(source_id: str,
     failure (the workflow converts that into a standard error response).
     """
     label = mode  # labels == config solver.profiles keys (canonical mode names)
-    logger.info(f"🧩 Starting SOLVER assignment ({mode}) for {source_id}")
+    logger.debug(f"🧩 Starting SOLVER assignment ({mode}) for {source_id}")
 
     if not data:
         raise ValueError("No data returned by the external API")

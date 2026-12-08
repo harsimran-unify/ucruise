@@ -12,11 +12,14 @@ Thread-safe: assignment solves query the chain from worker threads.
 
 import atexit
 import json
+import logging
 import os
 import threading
 from typing import Optional, Tuple
 
 CacheKey = Tuple[float, float, float, float]
+
+logger = logging.getLogger(__name__)
 
 
 class PointDistanceCache:
@@ -40,7 +43,7 @@ class PointDistanceCache:
                     self._data = raw
         except (OSError, json.JSONDecodeError) as e:
             # Cache is a convenience, never a dependency — start empty.
-            print(f"routing cache: starting empty ({e})")
+            logger.warning(f"routing cache: starting empty ({e})")
         self._loaded = True
 
     @staticmethod
@@ -76,7 +79,7 @@ class PointDistanceCache:
                     json.dump(self._data, f)
                 os.replace(tmp, self.path)
             except OSError as e:
-                print(f"routing cache: save failed ({e})")
+                logger.warning(f"routing cache: save failed ({e})")
 
     def _flush_on_exit(self):
         try:

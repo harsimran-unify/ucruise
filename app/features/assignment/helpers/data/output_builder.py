@@ -8,13 +8,13 @@ run metrics. Called by the assignment workflow (workflows/assignment.py).
 """
 
 import json
-import logging
 import os
 
 from app.core.config import OUTPUT_DIR
 from app.features.assignment.schemas.assignment_response import AssignmentResponse
+from app.infrastructure.logging.logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 # Field names for dict-level access on already-built responses
 STATUS = "status"
@@ -113,7 +113,7 @@ def save_standardized_response(response_data, filename="drivers_and_routes.json"
         path = filename if os.path.isabs(filename) else os.path.join(OUTPUT_DIR, filename)
         with open(path, 'w', encoding='utf-8') as f:
             json.dump(response_data, f, indent=2, ensure_ascii=False)
-        logger.info(f"Standardized response saved to {path}")
+        logger.info(f"Saved {filename}")
     except Exception as e:
         logger.error(f"Failed to save response to {filename}: {e}")
 
@@ -130,21 +130,18 @@ def log_response_metrics(response_data, algorithm_name):
         execution_time = response_data.get(EXECUTION_TIME, 0)
         status = response_data.get(STATUS, "unknown")
 
-        logger.info(f"Algorithm {algorithm_name} metrics:")
-        logger.info(f"  Status: {status}")
-        logger.info(f"  Execution time: {execution_time:.3f}s")
-        logger.info(f"  Routes: {route_count}")
-        logger.info(f"  Unassigned users: {unassigned_user_count}")
-        logger.info(f"  Unassigned drivers: {unassigned_driver_count}")
+        assigned_users = sum(len(route.get('assigned_users', []))
+                             for route in response_data.get(DATA, []))
+        total_users = unassigned_user_count + assigned_users
+        rate = (f" ({(assigned_users / total_users) * 100:.1f}%)"
+                if total_users > 0 else "")
 
-        # Calculate assignment rate
-        total_users = unassigned_user_count
-        assigned_users = sum(len(route.get('assigned_users', [])) for route in response_data.get(DATA, []))
-        total_users += assigned_users
-
-        if total_users > 0:
-            assignment_rate = (assigned_users / total_users) * 100
-            logger.info(f"  Assignment rate: {assignment_rate:.1f}%")
+        logger.info(f"📈 {algorithm_name} done: status={status} | "
+                    f"{route_count} routes | "
+                    f"{assigned_users}/{total_users} users assigned{rate} | "
+                    f"{unassigned_user_count} unassigned users | "
+                    f"{unassigned_driver_count} unused drivers | "
+                    f"{execution_time:.2f}s")
 
     except Exception as e:
         logger.error(f"Error logging metrics for {algorithm_name}: {e}")

@@ -39,7 +39,7 @@ uv run python localTesting/diff_parity.py localTesting/baseline/golden_capacity.
 
 (par files: golden_route_efficiency ↔ `drivers_and_routes_solver_route_efficiency.json`, golden_balance ↔ `..._balanced_optimization.json`, golden_road ↔ `..._road_aware_route_optimization.json`.)
 
-There is no test suite or linter (an httpx dev-dependency enables FastAPI's TestClient for ad-hoc checks). Verification is manual: inspect the API response, `logs/assignment_*.log`, and the dashboard at `http://localhost:5000/visualize` (served from `localTesting/visualize.html` — its ALGORITHM sidebar loads `/routes-all`, switches per-mode results in memory, and triggers `/assign-drivers-all` on the local_server wrapper). Note: `localTesting/` is gitignored — dashboard/harness fixes don't reach the server copy automatically.
+There is no test suite or linter (an httpx dev-dependency enables FastAPI's TestClient for ad-hoc checks). Verification is manual: inspect the API response, the log output (stdout — in production `tail -f uvicorn.log`, in dev the console), and the dashboard at `http://localhost:5000/visualize` (served from `localTesting/visualize.html` — its ALGORITHM sidebar loads `/routes-all`, switches per-mode results in memory, and triggers `/assign-drivers-all` on the local_server wrapper). Note: `localTesting/` is gitignored — dashboard/harness fixes don't reach the server copy automatically.
 
 Key endpoints: `POST /assign-drivers/{source_id}/{parameter}/{string_param}/{choice}` (main assignment), `GET /routes` (last result), `GET /health`. The former `/pickup_order` + `/pickup_orderV2` endpoints were removed (2026-12-07) — pickup sequencing now happens only inside the assignment flow via the ordering layer. Locally only: `localTesting/local_server.py` wraps `main:app` with `/assign-drivers-all` (runs safety + all four solver profiles on the same parameters) and `/routes-all` — run via `localTesting/run_and_view.py`; never deployed.
 
@@ -66,7 +66,9 @@ app/core/
   config.py                               paths, .env credentials, config.json (cached), office coords, solver accessor
   config.json                             per-deployment values (moved beside its loader)
 app/infrastructure/
-  logging/logger.py                       session logger (logs/assignment_*.log)
+  logging/logger.py                       session logger (stdout-only: INFO checkpoints to the console /
+                                          uvicorn.log in prod; root WARNING handler covers handler-less
+                                          module loggers; no log files are written)
   helpers → (none left: external_api moved under the feature)
 app/features/assignment/
   routes.py                               HTTP glue: /assign-drivers, /routes, /visualize
@@ -111,7 +113,7 @@ One PyVRP global solve: drivers are vehicle types (capacity, start depot = home,
 - `string_param` can contain spaces (e.g. `Evening shift`) — URL-encode it when calling the API.
 - `pydantic` is pinned `<2` — the response schema (`schemas/assignment_response.py`) uses the v1 API (`root_validator`, `class Config`); do not modernize it and do not add `pydantic-settings`.
 - The response contract is the pydantic schema: field declaration order = JSON key order; `Optional` fields produce the legacy None-filling; malformed payloads raise → standard error response (stricter than the legacy warn-only behavior, deliberate).
-- `run_and_view.py` clears `logs/assignment_*.log` — logs are per-session only (server session starts via FastAPI lifespan).
+- Logging is stdout-only (2026-12-08): the session logger (`route_assignment`, INFO, `propagate=False`) prints compact checkpoint lines to the console — `uvicorn.log` in production via the deploy script's `>> uvicorn.log 2>&1` redirect — and a root-logger WARNING handler covers the handler-less stdlib module loggers (config, pricebook, routing, cache). No `logs/` files are written anymore; errors log with full tracebacks (`exc_info=True` in the workflow catch blocks). History = uvicorn.log itself.
 - The old CWD gotcha is retired: output files, config, `.env`, logs, and caches are all resolved from the project root via `app/core/config.py` regardless of CWD.
 - `localTesting/` is gitignored — the dashboard, goldens, and harness fixes never propagate to a deployed server copy automatically.
 - Runtime artifacts (output JSONs, the routing distance cache) are gitignored and hold user PII — never re-track them.
