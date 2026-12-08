@@ -17,31 +17,30 @@ uv sync                                                # first setup / after dep
 uv run uvicorn main:app --host 0.0.0.0 --port 5000 --reload   # from project root
 ```
 
-Local end-to-end harness — run from inside `localTesting/` (it derives the project root as the parent of CWD). It starts the server, triggers an assignment, prints analytics, and opens the dashboard:
+Local end-to-end harness — scripts are CWD-independent (each derives the project root from its own location), so run them from anywhere. Layout: `localTesting/scripts/` (harness + validators), `localTesting/tests/` (unit/smoke tests), `localTesting/baseline/` (goldens + baseline metrics), `localTesting/captures/` (API captures); see `localTesting/README.md`. `run_and_view.py` starts the server, triggers an assignment, prints analytics, and opens the dashboard:
 
 ```powershell
-cd localTesting
-uv run python run_and_view.py [--source-id X --parameter 1 --string-param "Evening shift" --choice " "]
-uv run python test_analysis.py    # direct in-process test, no HTTP layer
-uv run python baseline_metrics.py [--only <mode>]  # runs safety + all four solver profiles, writes baseline/*.json
-uv run python validate_routing.py [--pairs 20]     # road-distance spot check per engine
-uv run python test_solver_ordering.py              # unit test (ordering TSP)
-uv run python test_solver_pipeline.py              # unit test (synthetic PyVRP instances)
-uv run python test_safety_pipeline.py              # unit test (gender-pairing repair pass)
-uv run python test_safety_e2e.py                   # smoke test (safety pipeline, synthetic payload)
+uv run python localTesting/scripts/run_and_view.py [--source-id X --parameter 1 --string-param "Evening shift" --choice " "]
+uv run python localTesting/tests/test_analysis.py    # direct in-process test, no HTTP layer; captures to localTesting/captures/
+uv run python localTesting/scripts/baseline_metrics.py [--only <mode>]  # runs safety + all four solver profiles, writes localTesting/baseline/*.json
+uv run python localTesting/scripts/validate_routing.py [--pairs 20]     # road-distance spot check per engine
+uv run python localTesting/tests/test_solver_ordering.py              # unit test (ordering TSP)
+uv run python localTesting/tests/test_solver_pipeline.py              # unit test (synthetic PyVRP instances)
+uv run python localTesting/tests/test_safety_pipeline.py              # unit test (gender-pairing repair pass)
+uv run python localTesting/tests/test_safety_e2e.py                   # smoke test (safety pipeline, synthetic payload)
 ```
 
-**Response-parity checking:** `localTesting/baseline/golden_*.json` hold legacy-pipeline reference payloads (gitignored — they contain user PII, never commit). Regenerate a golden by setting `solver.enabled: false` in `app/core/config.json`, running the server, POSTing `/assign-drivers/...`, and copying `drivers_and_routes.json`. Then compare:
+**Response-parity checking:** `localTesting/baseline/golden_*.json` hold legacy-pipeline reference payloads (gitignored — they contain user PII, never commit). Regenerate a golden by setting `solver.enabled: false` in `app/core/config.json`, running the server, POSTing `/assign-drivers/...`, and copying `outputs/drivers_and_routes.json`. Then compare:
 
 ```powershell
-uv run python localTesting/diff_parity.py localTesting/baseline/golden_capacity.json drivers_and_routes_solver_capacity_optimization.json
+uv run python localTesting/scripts/diff_parity.py localTesting/baseline/golden_capacity.json outputs/drivers_and_routes_solver_capacity_optimization.json
 ```
 
-(par files: golden_route_efficiency ↔ `drivers_and_routes_solver_route_efficiency.json`, golden_balance ↔ `..._balanced_optimization.json`, golden_road ↔ `..._road_aware_route_optimization.json`.)
+(par files: golden_route_efficiency ↔ `outputs/drivers_and_routes_solver_route_efficiency.json`, golden_balance ↔ `..._balanced_optimization.json`, golden_road ↔ `..._road_aware_route_optimization.json`.)
 
-There is no test suite or linter (an httpx dev-dependency enables FastAPI's TestClient for ad-hoc checks). Verification is manual: inspect the API response, the log output (stdout — in production `tail -f uvicorn.log`, in dev the console), and the dashboard at `http://localhost:5000/visualize` (served from `localTesting/visualize.html` — its ALGORITHM sidebar loads `/routes-all`, switches per-mode results in memory, and triggers `/assign-drivers-all` on the local_server wrapper). Note: `localTesting/` is gitignored — dashboard/harness fixes don't reach the server copy automatically.
+There is no test suite or linter (an httpx dev-dependency enables FastAPI's TestClient for ad-hoc checks). Verification is manual: inspect the API response, the log output (stdout — in production `tail -f uvicorn.log`, in dev the console), and the dashboard at `http://localhost:5000/visualize` (served from `localTesting/visualize.html` — its ALGORITHM sidebar loads `/routes-all`, switches per-mode results in memory, and triggers `/reset-all` + one `/assign-one/{mode}/...` call per mode on the local_server wrapper; `/assign-drivers-all` still exists but the UI doesn't call it). Note: `localTesting/` is gitignored — dashboard/harness fixes don't reach the server copy automatically.
 
-Key endpoints: `POST /assign-drivers/{source_id}/{parameter}/{string_param}/{choice}` (main assignment), `GET /routes` (last result), `GET /health`. The former `/pickup_order` + `/pickup_orderV2` endpoints were removed (2026-12-07) — pickup sequencing now happens only inside the assignment flow via the ordering layer. Locally only: `localTesting/local_server.py` wraps `main:app` with `/assign-drivers-all` (runs safety + all four solver profiles on the same parameters) and `/routes-all` — run via `localTesting/run_and_view.py`; never deployed.
+Key endpoints: `POST /assign-drivers/{source_id}/{parameter}/{string_param}/{choice}` (main assignment), `GET /routes` (last result), `GET /health`. The former `/pickup_order` + `/pickup_orderV2` endpoints were removed (2026-12-07) — pickup sequencing now happens only inside the assignment flow via the ordering layer. Locally only: `localTesting/local_server.py` wraps `main:app` with `/assign-drivers-all` (runs safety + all four solver profiles on the same parameters), `/assign-one/{mode}/...` (one mode, merged into the combined file), `/reset-all`, and `/routes-all` — run via `localTesting/scripts/run_and_view.py`; never deployed.
 
 ## Configuration
 
@@ -55,7 +54,7 @@ Key endpoints: `POST /assign-drivers/{source_id}/{parameter}/{string_param}/{cho
 2. Dispatch (workflow):
    - `safety == 1` in the API response overrides everything → `services/safety.py` — the same PyVRP solve as the profiles (gender-blind) plus a post-solve gender-pairing repair pass (swap/move/insert users until every route carrying a female has ≥ `min_male_required` males; females on still-unsafe routes are demoted to unassigned) and a male-first sequencing rule (a female is never the first pickup — the first male stays aboard for every later boarding; decided 2026-12-03). Unknown/missing-gender users are never assigned (decided 2026-12-03; the old hardcoded first-name fallback is gone)
    - otherwise `ride_settings.pic_priority` (falling back to `drop_priority`): 1 → `capacity_optimization`, 2 → `balanced_optimization`, 3 → `road_aware_route_optimization`, anything else → `route_efficiency` (workflow relabels the default arm `route_efficiency_default`)
-3. Services return raw results (routes + unassigned pools + metadata). The workflow stamps `price_book_id` (pricebook zone nearest the farthest assigned user — `helpers/pricebook/calculator.py`), builds the standardized payload through the pydantic schemas (`schemas/assignment_response.py` — field declaration order = JSON key order), saves `drivers_and_routes.json` (+ per-profile `drivers_and_routes_solver_{mode}.json`), and logs metrics. `GET /routes` reads the main file back.
+3. Services return raw results (routes + unassigned pools + metadata). The workflow stamps `price_book_id` (pricebook zone nearest the farthest assigned user — `helpers/pricebook/calculator.py`), builds the standardized payload through the pydantic schemas (`schemas/assignment_response.py` — field declaration order = JSON key order), saves `outputs/drivers_and_routes.json` (+ per-profile `outputs/drivers_and_routes_solver_{mode}.json`), and logs metrics. `GET /routes` reads the main file back.
 4. `metadata` carries `engine/profile/solve_seconds/distance_source` (distance_source = the routing chain's best available engine — always `haversine` since the Google matrix removal). Output files are UTF-8.
 
 ## Structure (MedicraftAI layout — one feature)
@@ -84,7 +83,7 @@ app/features/assignment/
   helpers/
     data/input_validation.py              validate_input_data (the input gatekeeper)
     data/external_api.py                  external API client (Bearer GET)
-    data/output_builder.py                assembles payloads via schemas; saves drivers_and_routes*.json; logs metrics
+    data/output_builder.py                assembles payloads via schemas; saves outputs/drivers_and_routes*.json; logs metrics
     pricebook/calculator.py               pricebook nearest the farthest user → price_book_id (defaults to 1 on any gap)
     routing/                              distance chain: cached haversine (Google matrix engine removed 2026-12-07,
                                           recoverable from git); (__init__, engine, cache)
@@ -97,6 +96,7 @@ No `__init__.py` at `app/` top levels (implicit namespace packages); `routing/`,
 ## Caches
 
 - Routing distance cache: `helpers/routing/cache/point_distances.json` with per-entry engine stamps — **gitignored**. Size-capped (`cache_max_entries`, evicts oldest half at 50k) and has no expiry.
+- Runtime outputs land in **`outputs/`** (gitignored, auto-created on first save): `drivers_and_routes.json` (read back by `GET /routes`), per-profile `drivers_and_routes_solver_{mode}.json`, and the harness-only `drivers_and_routes_all.json` (written by `localTesting/local_server.py`). Filenames are defined once in `app/core/config.py` (`MAIN_OUTPUT_FILE`, `SOLVER_OUTPUT_FMT`, `ALL_OUTPUT_FILE`).
 - The whole-result algorithm cache (`routesCache/`) was legacy-only and deleted.
 
 ## Pickup ordering (workflow step — helpers/ordering/)
@@ -109,11 +109,11 @@ One PyVRP global solve: drivers are vehicle types (capacity, start depot = home,
 
 ## Gotchas
 
-- `uvicorn main:app` must stay the entry point (localTesting's run_and_view.py and deployment rely on it).
+- `uvicorn main:app` must stay the entry point (localTesting's scripts/run_and_view.py and deployment rely on it).
 - `string_param` can contain spaces (e.g. `Evening shift`) — URL-encode it when calling the API.
 - `pydantic` is pinned `<2` — the response schema (`schemas/assignment_response.py`) uses the v1 API (`root_validator`, `class Config`); do not modernize it and do not add `pydantic-settings`.
 - The response contract is the pydantic schema: field declaration order = JSON key order; `Optional` fields produce the legacy None-filling; malformed payloads raise → standard error response (stricter than the legacy warn-only behavior, deliberate).
 - Logging is stdout-only (2026-12-08): the session logger (`route_assignment`, INFO, `propagate=False`) prints compact checkpoint lines to the console — `uvicorn.log` in production via the deploy script's `>> uvicorn.log 2>&1` redirect — and a root-logger WARNING handler covers the handler-less stdlib module loggers (config, pricebook, routing, cache). No `logs/` files are written anymore; errors log with full tracebacks (`exc_info=True` in the workflow catch blocks). History = uvicorn.log itself.
-- The old CWD gotcha is retired: output files, config, `.env`, logs, and caches are all resolved from the project root via `app/core/config.py` regardless of CWD.
+- The old CWD gotcha is retired: runtime outputs go to `outputs/`, and config, `.env`, caches all resolve from the project root via `app/core/config.py` regardless of CWD. The localTesting harness scripts are CWD-independent too (each derives the project root from its own `__file__`).
 - `localTesting/` is gitignored — the dashboard, goldens, and harness fixes never propagate to a deployed server copy automatically.
 - Runtime artifacts (output JSONs, the routing distance cache) are gitignored and hold user PII — never re-track them.

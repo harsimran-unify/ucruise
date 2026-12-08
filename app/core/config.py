@@ -2,9 +2,9 @@
 Central configuration for ucruise.
 
 Single source of truth for:
-  - project-root-anchored paths (config.json, .env, output files, logs,
-    dashboard candidates) — every consumer resolves through here so the
-    server behaves identically regardless of CWD,
+  - project-root-anchored paths (config.json, .env, output files under
+    outputs/, dashboard candidates) — every consumer resolves through here
+    so the server behaves identically regardless of CWD,
   - .env credentials for the external data API,
   - the config.json document itself (cached; the file lives in app/core/
     beside this loader — no other module opens it),
@@ -31,10 +31,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # data colocated with its only reader.
 CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
 ENV_PATH = PROJECT_ROOT / ".env"
-OUTPUT_DIR = PROJECT_ROOT
+OUTPUT_DIR = PROJECT_ROOT / "outputs"  # gitignored; created on first save
 MAIN_OUTPUT_FILE = OUTPUT_DIR / "drivers_and_routes.json"
+# Bare filename format string — consumers call .format(mode=...) and the
+# result is joined with OUTPUT_DIR by save_standardized_response.
 SOLVER_OUTPUT_FMT = "drivers_and_routes_solver_{mode}.json"
-LOGS_DIR = PROJECT_ROOT / "logs"
+# Harness-only combined result (localTesting/local_server.py); never written by prod code.
+ALL_OUTPUT_FILE = OUTPUT_DIR / "drivers_and_routes_all.json"
 VISUALIZE_CANDIDATES = (
     PROJECT_ROOT / "localTesting" / "visualize.html",
     PROJECT_ROOT / "visualize.html",

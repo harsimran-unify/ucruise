@@ -40,8 +40,6 @@ PRIORITY_MODES = {
     3: "road_aware_route_optimization",
 }
 
-MAIN_OUTPUT_FILE = "drivers_and_routes.json"
-
 logger = get_logger()
 
 
@@ -83,7 +81,7 @@ def _finalize(result: Dict[str, Any],
     )
     if per_mode_file:
         save_standardized_response(
-            response, f"drivers_and_routes_solver_{result['mode']}.json")
+            response, config.SOLVER_OUTPUT_FMT.format(mode=result["mode"]))
     log_response_metrics(response, result["mode"])
     return response
 
@@ -187,7 +185,7 @@ def run_assignment(source_id: str,
                              choice, started, per_mode_file=True)
         if mode == "route_efficiency":
             response["optimization_mode"] = "route_efficiency_default"
-        save_standardized_response(response, MAIN_OUTPUT_FILE)
+        save_standardized_response(response, config.MAIN_OUTPUT_FILE)
         return response
 
     except Exception as e:
@@ -231,7 +229,7 @@ def _run_safety_arm(source_id: str,
     response = _finalize(result, data, "female_safety", parameter,
                          string_param, choice, started, per_mode_file=False)
     response["optimization_mode"] = "safety_optimization"
-    save_standardized_response(response, MAIN_OUTPUT_FILE)
+    save_standardized_response(response, config.MAIN_OUTPUT_FILE)
     return response
 
 

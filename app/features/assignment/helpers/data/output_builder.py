@@ -109,7 +109,10 @@ def create_error_response(error_message,
 def save_standardized_response(response_data, filename="drivers_and_routes.json"):
     """Save a standardized response into the project output directory."""
     try:
-        # Relative filenames always land in the project root regardless of CWD
+        # Relative filenames always land in <root>/outputs/ regardless of CWD;
+        # the directory is created on first save (it does not exist on a
+        # fresh deploy until the first assignment runs).
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
         path = filename if os.path.isabs(filename) else os.path.join(OUTPUT_DIR, filename)
         with open(path, 'w', encoding='utf-8') as f:
             json.dump(response_data, f, indent=2, ensure_ascii=False)

@@ -3,7 +3,7 @@
 logs/
 nohup.out
 *.log
-drivers_and_routes*.json
+outputs/
 
 __pycache__/
 
