@@ -82,12 +82,13 @@ class RouteAssignmentLogger:
         else:
             self.logger.info(message)
 
-    def warning(self, message, file_context=None):
-        """Add warning method with optional file context"""
+    def warning(self, message, file_context=None, exc_info=False):
+        """Add warning method with optional file context; pass exc_info=True
+        from an except block to log the full traceback."""
         if file_context:
-            self.logger.warning(f"[{file_context}] {message}")
+            self.logger.warning(f"[{file_context}] {message}", exc_info=exc_info)
         else:
-            self.logger.warning(message)
+            self.logger.warning(message, exc_info=exc_info)
 
     def error(self, message, file_context=None, exc_info=False):
         """Add error method with optional file context; pass exc_info=True
