@@ -154,7 +154,10 @@ def run_assignment(source_id: str,
             if priority is None:
                 priority = ride_settings.get("drop_priority")
 
-        mode = PRIORITY_MODES.get(priority, "route_efficiency")
+        # Mode merge (2026-12-10): the former route_efficiency profile was
+        # identical to road_aware_route_optimization — one efficiency mode
+        # remains, and the default arm runs it too.
+        mode = PRIORITY_MODES.get(priority, "road_aware_route_optimization")
         logger.info(f"🧩 Priority {priority} → solver profile: {mode}")
 
         try:
@@ -178,13 +181,8 @@ def run_assignment(source_id: str,
                 choice=choice,
             )
 
-        # Save the per-profile file with the canonical mode label first,
-        # then apply the historical endpoint label for the default arm
-        # before writing the main file (legacy on-disk behavior).
         response = _finalize(result, data, mode, parameter, string_param,
                              choice, started, per_mode_file=True)
-        if mode == "route_efficiency":
-            response["optimization_mode"] = "route_efficiency_default"
         save_standardized_response(response, config.MAIN_OUTPUT_FILE)
         return response
 
@@ -303,8 +301,10 @@ def run_solver_route_efficiency_assignment(source_id: str, parameter: int = 1,
                                            string_param: str = "",
                                            choice: str = "",
                                            data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Deprecated alias (2026-12-10 mode merge): route_efficiency was
+    identical to road_aware_route_optimization and merged into it."""
     return _run_solver_profile(source_id, parameter, string_param, choice,
-                               mode="route_efficiency", data=data)
+                               mode="road_aware_route_optimization", data=data)
 
 
 def run_solver_capacity_assignment(source_id: str, parameter: int = 1,

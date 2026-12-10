@@ -64,11 +64,11 @@ def root():
             "priority_1":
             "Capacity Optimization (solver profile: capacity_optimization) - high vehicle fixed cost consolidates into fewer, fuller vehicles",
             "priority_2":
-            "Balanced Optimization (solver profile: balanced_optimization) - low fixed cost spreads load across more vehicles",
+            "Balanced Optimization (solver profile: balanced_optimization) - middle fixed cost, assigns everyone with moderate consolidation",
             "priority_3":
-            "Road-Aware Routing (solver profile: road_aware_route_optimization) - road-distance matrix via the routing engine chain",
+            "Road-Aware Routing (solver profile: road_aware_route_optimization) - smooth direct routes, road-distance matrix via the routing engine chain",
             "default":
-            "Route Efficiency (solver profile: route_efficiency) - moderate consolidation, distance focus"
+            "Road-Aware Routing (solver profile: road_aware_route_optimization) - same profile as priority 3; route_efficiency was merged into it (2026-12-10)"
         },
         "usage":
         "Solver profile is automatically selected from API ride_settings priority value"

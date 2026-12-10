@@ -54,7 +54,7 @@ SOLVER_DEFAULTS = {
 }
 # Per-profile knobs. "required" is the assignment-policy flag (decided
 # 2026-12-10): required profiles assign everyone when the fleet can seat
-# them (2026-12-02 policy); optional profiles (route_efficiency spec) let
+# them (2026-12-02 policy); the optional profile (road_aware) lets
 # the solver drop users whose pickup costs more than the drop penalty.
 # "rescue_dropped" (decided 2026-12-10) runs the rescue pass: users the
 # zigzag guard dropped get DIRECT routes on idle cabs — unassigned only

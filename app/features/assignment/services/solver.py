@@ -24,14 +24,12 @@ One global PyVRP solve; every mode is a profile of the same model:
                                       fullest cabs, everyone assigned
       balanced_optimization         - middle fixed cost, required: everyone
                                       assigned, moderate consolidation
-      route_efficiency              - low fixed cost, optional: smooth
-                                      direct routes, more cabs fine, users
-                                      may stay unassigned
-      road_aware_route_optimization - route_efficiency twin; the road
-                                      matrix applies when a road engine
-                                      is enabled
+      road_aware_route_optimization - THE efficiency mode (the former
+                                      route_efficiency profile merged into
+                                      it, 2026-12-10): zero fixed cost,
+                                      optional, rescue pass
   - Rescue pass (decided 2026-12-10): profiles with "rescue_dropped": true
-    (route_efficiency spec) never leave a user behind while an idle cab
+    (road_aware spec) never leave a user behind while an idle cab
     exists — users dropped by the zigzag guard get their own DIRECT routes
     on idle cabs in a second solve; a user stays unassigned only when no
     idle cab can seat them (or the optional max_rescue_km cap trips).
@@ -146,7 +144,7 @@ def solve_instance(users: List[Dict[str, Any]],
     physically seat every user, all clients are REQUIRED and nobody is
     dropped. Optional profiles treat users as OPTIONAL clients with
     prize = drop penalty: a user whose pickup costs more than the prize
-    stays unassigned (route_efficiency spec — smooth routes over
+    stays unassigned (road_aware spec — smooth routes over
     coverage). When capacity is genuinely insufficient every profile goes
     optional, so the solver drops the least-attractive (farthest) users
     instead of failing on an infeasible instance.
@@ -162,7 +160,7 @@ def solve_instance(users: List[Dict[str, Any]],
     capacity_ok = total_seats >= n_users
     # Per-profile assignment policy ("required" flag, decided 2026-12-10):
     # required profiles (capacity, balanced, safety) keep the assign-all
-    # rule; optional profiles (route_efficiency, road_aware) let the solver
+    # rule; the optional profile (road_aware) lets the solver
     # drop users whose pickup costs more than the drop penalty. Capacity
     # insufficiency always forces optional (required clients with too few
     # seats would be infeasible).
@@ -337,7 +335,7 @@ def run_solver_assignment(source_id: str,
                           parameter: int = 1,
                           string_param: str = "",
                           choice: str = "",
-                          mode: str = "route_efficiency",
+                          mode: str = "road_aware_route_optimization",
                           data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """One solver run for the given profile mode.
 
