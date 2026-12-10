@@ -18,7 +18,7 @@ import os
 import threading
 from typing import Optional
 
-from app.core.config import get_config
+from app.core.config import get_config, osrm_dataset_path
 
 from .engine import HaversineEngine, RoutingChain
 from .osrm import OsrmEngine
@@ -71,7 +71,11 @@ def get_routing_chain() -> RoutingChain:
                                    "haversine stays active")
                     continue
                 engines.append(OsrmEngine(
-                    dataset_path=osrm_cfg.get("dataset_path"),
+                    # Resolved absolute (config.py anchors it to the project
+                    # root) — a raw relative path would depend on uvicorn's
+                    # CWD and silently probe/load nothing on a server that
+                    # starts elsewhere.
+                    dataset_path=str(osrm_dataset_path()),
                     snap_radius_m=osrm_cfg.get("snap_radius_m", 200.0),
                     max_table_locations=osrm_cfg.get("max_table_locations", 10000),
                     algorithm=osrm_cfg.get("algorithm", "MLD")))

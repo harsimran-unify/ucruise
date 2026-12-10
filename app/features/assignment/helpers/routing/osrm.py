@@ -35,6 +35,7 @@ the chain falls back to haversine. metadata.distance_source then reads
 
 import logging
 import threading
+import time
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -60,6 +61,7 @@ class OsrmEngine(RoutingEngine):
         self._max_table_locations = int(max_table_locations)
         self._algorithm = str(algorithm)        # dataset flavor: MLD (our builder) or CH
         self._client = None                      # osrm.OSRM, loaded lazily once
+        self._client_failed: Optional[Exception] = None   # load failed once -> engine off
         self._client_lock = threading.Lock()
         self._call_lock = threading.Lock()       # serialize engine queries
         self._snap_lock = threading.Lock()
@@ -69,10 +71,15 @@ class OsrmEngine(RoutingEngine):
     # -- availability -------------------------------------------------------
 
     def _probe_available(self) -> bool:
-        """Cheap check: dataset files present + bindings importable. The
-        dataset itself is loaded lazily on first query (it can take a
-        moment and ~GBs of RAM). 26.x toolchains don't write the base
-        .osrm marker file — its .properties sibling is the marker."""
+        """Cheap check: dataset files present + bindings importable + the
+        dataset actually loaded at least once. The dataset itself is loaded
+        lazily on first query (it can take a moment and ~GBs of RAM). 26.x
+        toolchains don't write the base .osrm marker file — its .properties
+        sibling is the marker. Once a load attempt has FAILED, the engine
+        stays down for the process lifetime (files existing is not enough;
+        a restart after fixing re-arms it)."""
+        if self._client_failed is not None:
+            return False
         base = Path(self._dataset_path)
         if not (base.exists()
                 or (base.parent / (base.name + ".properties")).exists()):
@@ -85,15 +92,19 @@ class OsrmEngine(RoutingEngine):
 
     def _get_client(self):
         with self._client_lock:
-            if self._client is None:
-                import osrm
-                logger.warning(f"🛣️ OSRM engine loading dataset "
-                               f"{self._dataset_path} (one-time, in-process)")
-                # max_locations_distance_table defaults to 100 upstream —
-                # raise it so shift-scale matrices pass in one call. The
-                # algorithm must match the dataset flavor (our builder
-                # produces MLD via partition + customize); shared memory
-                # must be OFF (we load files, not an osrm-datastore).
+            if self._client is not None:
+                return self._client
+            if self._client_failed is not None:
+                return None          # already tried once and failed — never retry
+            import osrm
+            logger.warning(f"🛣️ OSRM engine loading dataset "
+                           f"{self._dataset_path} (one-time, in-process)")
+            # max_locations_distance_table defaults to 100 upstream —
+            # raise it so shift-scale matrices pass in one call. The
+            # algorithm must match the dataset flavor (our builder
+            # produces MLD via partition + customize); shared memory
+            # must be OFF (we load files, not an osrm-datastore).
+            try:
                 try:
                     self._client = osrm.OSRM(
                         storage_config=self._dataset_path,
@@ -104,6 +115,22 @@ class OsrmEngine(RoutingEngine):
                 except TypeError:
                     # Older signature: path-only constructor.
                     self._client = osrm.OSRM(self._dataset_path)
+                logger.warning("🛣️ OSRM dataset loaded — road distances active")
+            except Exception as e:
+                # One load attempt per process: cache the failure, log the
+                # real cause with traceback (a per-call silent retry would
+                # mean haversine everywhere while the log spams "loading").
+                self._client_failed = e
+                # Invalidate any cached probe hit (30s TTL) so distance_source
+                # reports haversine immediately, not after the TTL lapses.
+                with self._stats_lock:
+                    self._available = False
+                    self._probed_at = time.time()
+                logger.error(
+                    f"🛣️ OSRM dataset failed to load — engine OFF for this "
+                    f"process, haversine serves everything (fix the cause "
+                    f"and restart): {e}", exc_info=True)
+                return None
             return self._client
 
     # -- binding adapters -----------------------------------------------------
