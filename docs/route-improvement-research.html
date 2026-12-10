@@ -1,0 +1,583 @@
+<title>Route Improvement Research</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="An engineering research report for the ucruise driver-assignment service: which road-distance engine to adopt (self-hosted OSRM), which solver upgrades to enable in PyVRP, how to redesign the gender-safety repair pass, driver-pool pruning, and platform-stack improvements (async serving, Pydantic v1 EOL, evaluation harness). Ends with a phased roadmap and sources.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+  /* Layout: single-column technical report; prose column ~74ch, wide tables scroll in place. */
+  :root {
+    --bg: #F3F5F7;
+    --surface: #FFFFFF;
+    --fg: #182631;
+    --muted: #5C6C7A;
+    --line: #D9E0E6;
+    --accent: #0C6E6E;
+    --accent-soft: #E0EEED;
+    --adopt: #1A7F37;
+    --adopt-soft: #E2F2E8;
+    --pilot: #2B5CAD;
+    --pilot-soft: #E5EDF9;
+    --watch: #617082;
+    --watch-soft: #EAEDEF;
+    --avoid: #B42318;
+    --avoid-soft: #F9E9E7;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #10161B;
+      --surface: #172029;
+      --fg: #DFE7ED;
+      --muted: #8FA3B3;
+      --line: #28394A;
+      --accent: #45B8AE;
+      --accent-soft: #143030;
+      --adopt: #4CBE72;
+      --adopt-soft: #12291B;
+      --pilot: #7AA2E8;
+      --pilot-soft: #152238;
+      --watch: #8CA0B3;
+      --watch-soft: #1D2833;
+      --avoid: #E86A5C;
+      --avoid-soft: #331A16;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #10161B;
+    --surface: #172029;
+    --fg: #DFE7ED;
+    --muted: #8FA3B3;
+    --line: #28394A;
+    --accent: #45B8AE;
+    --accent-soft: #143030;
+    --adopt: #4CBE72;
+    --adopt-soft: #12291B;
+    --pilot: #7AA2E8;
+    --pilot-soft: #152238;
+    --watch: #8CA0B3;
+    --watch-soft: #1D2833;
+    --avoid: #E86A5C;
+    --avoid-soft: #331A16;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.65 "IBM Plex Sans", "Segoe UI", sans-serif;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 0 64px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 880px; margin: 0 auto; }
+  .prose { max-width: 74ch; }
+
+  /* ---------- header ---------- */
+  header.page {
+    padding-block: 44px 28px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 8px;
+  }
+  .eyebrow {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .eyebrow svg { flex: none; }
+  h1 {
+    font-size: clamp(28px, 6vw, 38px);
+    line-height: 1.12;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    margin: 12px 0 10px;
+    text-wrap: balance;
+  }
+  .standfirst {
+    color: var(--muted);
+    font-size: 16.5px;
+    max-width: 62ch;
+    margin: 0;
+  }
+  .verdictstrip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 22px;
+  }
+  .vstat {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 12px;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .vstat b { font-size: 18px; font-variant-numeric: tabular-nums; }
+  .vstat span { font-size: 11px; font-family: "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); }
+
+  /* ---------- shared components ---------- */
+  .chip {
+    display: inline-block;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    padding: 2px 8px;
+    border-radius: 4px;
+    vertical-align: 2px;
+    white-space: nowrap;
+  }
+  .chip.adopt { color: var(--adopt); background: var(--adopt-soft); }
+  .chip.pilot { color: var(--pilot); background: var(--pilot-soft); }
+  .chip.watch { color: var(--watch); background: var(--watch-soft); }
+  .chip.avoid { color: var(--avoid); background: var(--avoid-soft); }
+  .chip.new { color: var(--accent); background: var(--accent-soft); }
+
+  .toc {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    padding: 18px 0 6px;
+    font-size: 13.5px;
+  }
+  .toc a { color: var(--fg); text-decoration: none; border-bottom: 1px dotted var(--muted); }
+  .toc a:hover { color: var(--accent); border-bottom-color: var(--accent); }
+
+  section { padding-top: 44px; }
+  .seceye {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 6px;
+  }
+  h2 { font-size: 23px; line-height: 1.2; font-weight: 700; letter-spacing: -0.01em; margin: 0 0 14px; text-wrap: balance; }
+  h3 { font-size: 16.5px; font-weight: 600; margin: 28px 0 8px; }
+  p { margin: 10px 0; }
+  ul, ol { margin: 10px 0; padding-left: 22px; }
+  li { margin: 5px 0; }
+  strong { font-weight: 600; }
+  code {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: .88em;
+    background: var(--accent-soft);
+    color: var(--fg);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+  a { color: var(--accent); }
+
+  .scroll { overflow-x: auto; margin: 14px 0; }
+  table.data {
+    border-collapse: collapse;
+    width: 100%;
+    min-width: 560px;
+    font-size: 13.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  table.data th {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    text-align: left;
+    padding: 8px 12px 8px 0;
+    border-bottom: 2px solid var(--line);
+    white-space: nowrap;
+  }
+  table.data td {
+    padding: 9px 12px 9px 0;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+    min-width: 0;
+  }
+  table.data td:first-child { white-space: nowrap; }
+
+  .callout {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    border-radius: 8px;
+    padding: 14px 18px;
+    margin: 18px 0;
+    max-width: 74ch;
+  }
+  .callout .ck {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 10.5px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 4px;
+  }
+  .callout p:first-of-type { margin-top: 2px; }
+
+  figure { margin: 22px 0; }
+  figure svg { max-width: 100%; height: auto; display: block; }
+  figcaption { font-size: 13px; color: var(--muted); margin-top: 10px; max-width: 70ch; }
+
+  .metric-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 28px;
+    margin: 14px 0;
+    font-size: 13px;
+  }
+  .metric-line .m b { font-variant-numeric: tabular-nums; font-size: 16px; }
+  .metric-line .m span { color: var(--muted); }
+
+  footer.sources {
+    margin-top: 56px;
+    border-top: 1px solid var(--line);
+    padding-top: 22px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  footer.sources h2 { font-size: 16px; }
+  footer.sources ul { padding-left: 18px; }
+  footer.sources li { margin: 4px 0; }
+  .fineprint { font-size: 12px; color: var(--muted); margin-top: 18px; }
+
+  @media (max-width: 560px) {
+    .metric-line { gap: 8px 18px; }
+    table.data { font-size: 13px; }
+  }
+</style>
+
+<div class="wrap">
+
+<header class="page">
+  <div class="eyebrow">
+    <svg width="52" height="14" viewBox="0 0 52 14" fill="none" aria-hidden="true">
+      <polyline points="2,11 14,11 24,3 36,3 44,7 50,7" stroke="currentColor" stroke-width="1.6" fill="none"/>
+      <circle cx="2" cy="11" r="2" fill="currentColor"/>
+      <circle cx="24" cy="3" r="1.6" fill="currentColor"/>
+      <circle cx="44" cy="7" r="1.6" fill="currentColor"/>
+      <rect x="47" y="4.5" width="5" height="5" fill="currentColor"/>
+    </svg>
+    UCruise · Engineering Research · 2026-12-10
+  </div>
+  <h1>Route Improvement Research</h1>
+  <p class="standfirst">Four research streams — VRP solver landscape, road-distance engines, matching &amp; safety algorithms, and the platform stack — synthesized into one prioritized plan for making assignment, routing, and pickup sequencing better.</p>
+  <div class="verdictstrip" aria-label="Recommendation counts">
+    <div class="vstat"><b>5</b><span>adopt now</span></div>
+    <div class="vstat"><b>4</b><span>pilot</span></div>
+    <div class="vstat"><b>4</b><span>watch</span></div>
+    <div class="vstat"><b>6</b><span>avoid</span></div>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Contents">
+  <a href="#tldr">TL;DR</a>
+  <a href="#state">Where we stand</a>
+  <a href="#roads">1 · Road distances</a>
+  <a href="#solver">2 · Solver core</a>
+  <a href="#safety">3 · Safety mode</a>
+  <a href="#pools">4 · Driver pools &amp; objective</a>
+  <a href="#dynamic">5 · Live reoptimization</a>
+  <a href="#platform">6 · Platform stack</a>
+  <a href="#ml">7 · ML: what's real</a>
+  <a href="#gap">8 · Product gaps</a>
+  <a href="#roadmap">Roadmap</a>
+  <a href="#risks">Risks</a>
+  <a href="#sources">Sources</a>
+</nav>
+
+<section id="tldr">
+  <div class="seceye">Executive summary</div>
+  <h2>The recommendation stack</h2>
+  <p class="prose">The solver choice was already right — the Nov 2026 migration to a single PyVRP solve holds up against everything found this week, and PyVRP 0.14.1 is still the latest release. The improvements are <strong>around</strong> the solve: real road distances in, dormant solver capabilities on, a smarter safety repair, and a platform that can carry growth. One lever dwarfs the rest.</p>
+  <div class="scroll"><table class="data">
+    <thead><tr><th>Verdict</th><th>Change</th><th>Why</th><th>Effort</th><th>Impact</th></tr></thead>
+    <tbody>
+      <tr><td><span class="chip adopt">Adopt now</span></td><td><strong>Self-hosted OSRM v6</strong> road distances + GPS snapping, wired into the existing engine→cache→haversine chain</td><td>Every solver decision (drop penalties, TSP ordering, unassigned pools) currently optimizes straight-line fiction. OSRM is free, sub-second at our matrix sizes, and returns durations too — the prerequisite for time windows.</td><td>1–2 days</td><td>Highest</td></tr>
+      <tr><td><span class="chip adopt">Adopt now</span></td><td><strong>Solver quick wins</strong>: warm-start each profile from the previous run's solution; stop on <code>NoImprovement</code>; report unassigned via <code>Solution.unplanned()</code></td><td>Biggest quality-per-second upgrades available inside the 3&nbsp;s budget; pure wiring around the existing call.</td><td>~1 day</td><td>High</td></tr>
+      <tr><td><span class="chip adopt">Adopt now</span></td><td><strong>Driver-pool geometric pre-filter</strong> (detour bound on driver homes before the solve)</td><td>Turns a 1,450-driver pool into ~30–80 candidate vehicle types; harmless at today's scale, essential before pools grow.</td><td>~1 day</td><td>Medium (future: high)</td></tr>
+      <tr><td><span class="chip adopt">Adopt now</span></td><td><strong>Safety upgrade</strong>: small male-prize incentive in the safety profile + repair pass upgraded from greedy to ALNS-lite</td><td>Cuts violations the repair must fix before it starts, and escapes the local optima greedy repair gets stuck in at 100+ users.</td><td>~1 week</td><td>High</td></tr>
+      <tr><td><span class="chip adopt">Adopt now</span></td><td><strong>Eval + hygiene</strong>: detour-distribution &amp; violation-rate metrics, cost curves, <code>ruff</code> + <code>pytest</code> floor</td><td>Makes every later change measurable; the baseline harness already exists and just needs extending.</td><td>2–3 days</td><td>Medium</td></tr>
+      <tr><td><span class="chip pilot">Pilot</span></td><td><strong>CP-SAT reference model</strong> for the gender-pairing constraint (≤ ~50 users)</td><td>Exact, auditable "no feasible repair exists" answers to score the repair pass against; not the production path.</td><td>~1 week</td><td>Medium</td></tr>
+      <tr><td><span class="chip pilot">Pilot</span></td><td><strong>Pydantic v1 → v2 migration</strong> behind golden parity tests</td><td>v1 reached end of life Oct 2026 — 1.10.27 is the final release, no further security fixes, ever.</td><td>2–4 days</td><td>Risk reduction</td></tr>
+      <tr><td><span class="chip pilot">Pilot</span></td><td><strong>Duration wiring rehearsal</strong>: synthetic duration matrix through profiles + <code>service_duration</code>/<code>shift_duration</code></td><td>PyVRP's time machinery needs zero solver migration — prototype once so "add shift deadlines" becomes a config change.</td><td>2–3 days</td><td>Unlocks time windows</td></tr>
+      <tr><td><span class="chip pilot">Pilot</span></td><td><strong>JSONL run-history</strong> (one metrics line per run) + SQLite when audit/analytics needs arrive</td><td>Today every run overwrites the last — there is no assignment history to measure drift or disputes against.</td><td>1–2 days</td><td>Medium</td></tr>
+      <tr><td><span class="chip watch">Watch</span></td><td>PyVRP Enterprise (client-compatibility constraints in-solver) · OR-Tools 10 GA · neural combinatorial optimization · Mappls commercial quote</td><td>Re-evaluate on triggers: hard auditable safety compliance, an OR-Tools quality breakthrough, or OSM quality concerns in tricity minor roads.</td><td>—</td><td>—</td></tr>
+      <tr><td><span class="chip avoid">Avoid</span></td><td>Google/Mapbox as matrix feed · VROOM · Timefold Python · LKH-3 · python-tsp · reintroducing cluster-first pipelines · Azure Maps</td><td>Element pricing built for consumer apps ($1,110+/mo at our scale vs ~$0 self-hosted), no-storage ToS vs our stamped cache, no prize model, dormant ports, academic-only license.</td><td>—</td><td>—</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="state">
+  <div class="seceye">Baseline</div>
+  <h2>Where the system stands</h2>
+  <ul class="prose">
+    <li><strong>Core:</strong> one PyVRP 0.14.1 global solve (pin is current — 0.14.1, released 2026-10-16, is the latest). Drivers are vehicle types with home start depots and the office as shared end depot; users are clients. Since PyVRP 0.13 the algorithm is <strong>iterated local search with late acceptance hill-climbing</strong> — earlier "hybrid genetic search" descriptions no longer apply to the library.</li>
+    <li><strong>Profiles:</strong> five modes as one model's configuration (drop penalty / fixed cost / required flag). Required profiles assign everyone when seats suffice; optional profiles run prize-collecting (prize = drop penalty).</li>
+    <li><strong>Safety:</strong> gender-blind solve + greedy cheapest-first repair pass (swap/move/insert/demote) enforcing ≥1 male on any female-carrying route, plus the male-first pickup rule. This constraint is not expressible in open-source PyVRP (verified: <code>ClientGroup</code> is mutual-exclusion only).</li>
+    <li><strong>Distances:</strong> cached haversine only, integer meters. No durations anywhere; the ordering layer's ETA is a flat 30&nbsp;km/h estimate. A Google matrix engine was removed 2026-12-07 (probe failures + element budget); the engine-slot architecture (probe → engine → stamped disk cache → haversine) is waiting for an engine.</li>
+    <li><strong>Scale:</strong> live shifts run ~13–52 users / 14–17 drivers; the driver pool can reach ~1,456. One 3&nbsp;s solve budget, synchronous in the request path, seed fixed.</li>
+    <li><strong>Ops:</strong> stdout-only logging, JSON file outputs (overwritten each run — no assignment history), no DB, no test/lint floor, manual verification via the localTesting harness and goldens.</li>
+  </ul>
+
+  <figure>
+    <svg viewBox="0 0 880 250" role="img" aria-label="Target pipeline: fetching and snapping coordinates, road matrix from OSRM with cache and haversine fallback, driver pre-filter, warm-started PyVRP solve, ALNS safety repair, ordering TSP, response.">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <polygon points="0,0 10,5 0,10" fill="currentColor"/>
+        </marker>
+      </defs>
+      <g font-family="IBM Plex Sans, sans-serif" font-size="12.5">
+        <!-- row 1 -->
+        <g stroke="currentColor" fill="none" stroke-width="1.3">
+          <rect x="8"   y="30" width="128" height="52" rx="7"/>
+          <rect x="186" y="30" width="128" height="52" rx="7"/>
+          <rect x="8"   y="168" width="128" height="52" rx="7"/>
+        </g>
+        <g stroke="var(--accent)" fill="var(--accent-soft)">
+          <rect x="364" y="30" width="128" height="52" rx="7"/>
+          <rect x="542" y="30" width="150" height="52" rx="7"/>
+          <rect x="186" y="168" width="150" height="52" rx="7"/>
+          <rect x="386" y="168" width="128" height="52" rx="7"/>
+          <rect x="564" y="168" width="150" height="52" rx="7"/>
+        </g>
+        <text x="72"  y="52" text-anchor="middle" fill="currentColor">External API</text>
+        <text x="72"  y="69" text-anchor="middle" fill="var(--muted)" font-size="11">users + drivers</text>
+        <text x="250" y="52" text-anchor="middle" fill="currentColor">Fetch + validate</text>
+        <text x="250" y="69" text-anchor="middle" fill="var(--muted)" font-size="11">unchanged</text>
+        <text x="428" y="52" text-anchor="middle" fill="currentColor">Snap GPS</text>
+        <text x="428" y="69" text-anchor="middle" fill="var(--muted)" font-size="11">/nearest, 200 m cap</text>
+        <text x="617" y="52" text-anchor="middle" fill="currentColor">OSRM /table</text>
+        <text x="617" y="69" text-anchor="middle" fill="var(--muted)" font-size="11">km + duration, one call</text>
+        <text x="250" y="190" text-anchor="middle" fill="currentColor">Cache → haversine</text>
+        <text x="250" y="207" text-anchor="middle" fill="var(--muted)" font-size="11">fallback chain, unchanged</text>
+        <text x="450" y="190" text-anchor="middle" fill="currentColor">Driver pre-filter</text>
+        <text x="450" y="207" text-anchor="middle" fill="var(--muted)" font-size="11">detour bound, 1450 → tens</text>
+        <text x="639" y="190" text-anchor="middle" fill="currentColor">PyVRP solve</text>
+        <text x="639" y="207" text-anchor="middle" fill="var(--muted)" font-size="11">warm start + NoImprovement</text>
+        <text x="72"  y="190" text-anchor="middle" fill="currentColor">Safety repair</text>
+        <text x="72"  y="207" text-anchor="middle" fill="var(--muted)" font-size="11">ALNS-lite + male-first</text>
+        <!-- arrows row 1 -->
+        <g stroke="currentColor" stroke-width="1.3" marker-end="url(#arr)">
+          <line x1="136" y1="56" x2="182" y2="56"/>
+          <line x1="314" y1="56" x2="360" y2="56"/>
+          <line x1="492" y1="56" x2="538" y2="56"/>
+          <!-- wrap arrow: matrix down to cache row -->
+          <path d="M 692 82 L 692 122 L 261 122 L 261 164"/>
+        </g>
+        <!-- arrows row 2 -->
+        <g stroke="var(--accent)" stroke-width="1.3" marker-end="url(#arr)">
+          <line x1="336" y1="194" x2="382" y2="194"/>
+          <line x1="514" y1="194" x2="560" y2="194"/>
+          <line x1="564" y1="230" x2="140" y2="230"/>
+          <path d="M 140 230 L 72 230 L 72 224"/>
+        </g>
+        <text x="720" y="140" text-anchor="end" fill="var(--muted)" font-size="11" font-family="IBM Plex Mono, monospace">stamped per-pair disk cache →</text>
+        <text x="340" y="245" text-anchor="end" fill="currentColor" font-size="12">→ ordering TSP → response</text>
+      </g>
+    </svg>
+    <figcaption>Target flow. Teal boxes are the changes; everything else is the existing pipeline untouched. OSRM replaces no code — it fills the engine slot that has held haversine-only since the Google matrix removal, and the cache/fallback chain, solver, repair, and ordering layers keep their roles.</figcaption>
+  </figure>
+</section>
+
+<section id="roads">
+  <div class="seceye">Finding 1 · The biggest lever</div>
+  <h2>Road distances: stop optimizing straight-line fiction</h2>
+  <p class="prose">Haversine underestimates Indian road networks badly (dense irregular grids, barriers, highway geometry). Every distance-dependent decision — drop penalties, unassigned pools, TSP sequences, the safety repair's added-km ranking — is currently tuned to a fiction. This is the one open item from the Nov 2026 migration plan, and the research made the choice unambiguous.</p>
+
+  <div class="callout">
+    <div class="ck">Adopt now — the single highest-leverage step</div>
+    <p><strong>Self-hosted OSRM v6.0.0 (MLD pipeline) on a Chandigarh-region OSM extract.</strong> Carve <code>india-latest.osm.pbf</code> (Geofabrik, daily-refreshed) with <code>osmium extract -b</code> over the tricity bbox <em>plus a ~150&nbsp;km buffer</em> — routes cannot leave the extract, so an under-buffered bbox manufactures fake detours. Build with <code>osrm-extract -p car.lua → osrm-partition → osrm-customize</code> (MLD, not CH, so traffic speed profiles can be applied later), serve with <code>osrm-routed --max-table-size 5000</code>.</p>
+    <ul>
+      <li><strong>One call returns both km and seconds</strong> — <code>annotations=duration,distance</code> — so the duration matrix any future time-window work needs arrives free with the distance matrix.</li>
+      <li><strong>Speed is a non-event:</strong> OSRM serves a 10,000×10,000 matrix (100M routes) in ~8 seconds on a laptop; our 28×28 shift matrices are sub-second and even a 1500×1500 pool matrix is trivial.</li>
+      <li><strong>Ops:</strong> ~1–2&nbsp;GB RAM serving, negligible CPU at ~30 runs/day; monthly Geofabrik rebuild is a cron one-liner. Dev on Windows via Docker Desktop + WSL2 — or just point the dev instance at the prod OSRM box over HTTP (plain REST, zero client deps).</li>
+      <li><strong>Fits the existing chain:</strong> engine slot → per-pair stamped disk cache → haversine fallback. Availability probe wraps the OSRM health endpoint. No code removals.</li>
+    </ul>
+  </div>
+
+  <h3>The cost math is not close</h3>
+  <div class="scroll"><table class="data">
+    <thead><tr><th>Option</th><th>Monthly cost at ~810K elements</th><th>One 1500×1500 matrix</th><th>Caching allowed?</th></tr></thead>
+    <tbody>
+      <tr><td>Google (India billing, Essentials)</td><td><strong>~$1,110</strong> (70K free, then $1.50/1K)</td><td>~$3,375</td><td>No — conflicts with our stamped cache</td></tr>
+      <tr><td>Mapbox</td><td>~$1,420</td><td>~$4,500 via 3,600 calls (25×25 cap)</td><td>No; bulk/automated use likely violates ToS</td></tr>
+      <tr><td>HERE Matrix v8</td><td>~$4,050</td><td>$11.25 (one call — 10K×10K async, 400&nbsp;km region rule)</td><td><strong>Yes, 30 days</strong></td></tr>
+      <tr><td><strong>OSRM self-hosted</strong></td><td><strong>$0</strong> (~$5–15/mo VPS, or ~₹0 on existing box)</td><td>$0</td><td>Yes — it's ours</td></tr>
+    </tbody>
+  </table></div>
+  <p class="prose">Commercial element pricing is built for consumer-app call patterns, not VRP matrix feeds. One pool-scale Google matrix costs more than a year of the VPS running OSRM. <strong>Keep warm, don't adopt:</strong> Mappls/MapmyIndia — the India-native incumbent (govt provider, best Indian POI/address data, predictive-ETA matrix, snap-to-road) is the credible commercial fallback if OSM tricity minor-road quality disappoints; their matrix pricing is quote-only, so request one sized at our volumes <em>before</em> it's needed. HERE is the only commercial API that both does our big matrix in one call and permits caching.</p>
+
+  <h3>Traffic: what's actually achievable</h3>
+  <p class="prose">Live-traffic matrices effectively don't exist at matrix scale on any vendor (Google limits traffic-aware to 625 elements/call; Mapbox to 10 coordinates). Uber Movement is dead; no open Indian road-speed feed exists. The realistic play, in order: (1) free-flow speeds from OSM tags, immediately; (2) later, <strong>mine our own fleet</strong> — drivers already traverse these routes twice a day, so map-match historical GPS via OSRM <code>/match</code> into per-segment speeds, export <code>speeds.csv</code>, apply with <code>osrm-customize</code> (~10-minute refresh). A genuine Mohali traffic profile at zero licensing cost.</p>
+
+  <h3>Snapping: do it the same week</h3>
+  <p class="prose">Indian residential geocodes are routinely 10–100&nbsp;m off; a point in a field snaps to the wrong road class and poisons matrix rows. Before each matrix call, snap every coordinate via <code>GET /nearest?radius=200</code> and cache snapped coords per raw coords. Sanity rules: reject-and-flag snaps beyond ~200&nbsp;m (stamp <code>snap_failed</code>, keep haversine for that pair); flag road/straight ratios above ~2.5–3×; flag implied speeds below 5 or above 90&nbsp;km/h once durations arrive. Haversine hid bad pins; a road engine exposes them — surface them instead of absorbing them.</p>
+</section>
+
+<section id="solver">
+  <div class="seceye">Finding 2</div>
+  <h2>Solver core: stay on PyVRP, switch on what's dormant</h2>
+  <p class="prose">PyVRP 0.14.1 benchmarks at <strong>0.22% mean gap vs best-known</strong> on standard CVRP instances (0.40% on 1,000-customer VRPTW) — OR-Tools' routing library is characterized as far from state of the art on this objective, and VROOM can't compete. The pin is current; nothing to upgrade. The finding is how much of 0.14's API we don't exercise:</p>
+  <div class="scroll"><table class="data">
+    <thead><tr><th>Capability (exact 0.14 API)</th><th>What it gives us</th><th>Verdict</th></tr></thead>
+    <tbody>
+      <tr><td><code>Model.solve(initial_solution=…)</code></td><td>Warm-start from the previous run's <code>Solution</code> (in-memory, per profile — it carries user data, so never persist it)</td><td><span class="chip adopt">Adopt</span> biggest quality-per-second win in the 3&nbsp;s budget</td></tr>
+      <tr><td><code>MultipleCriteria([MaxRuntime(3.0), NoImprovement(k)])</code></td><td>Exit early on convergence instead of burning the full 3&nbsp;s at today's near-optimal scale</td><td><span class="chip adopt">Adopt</span></td></tr>
+      <tr><td><code>Solution.unplanned()</code> / <code>num_missing_clients()</code></td><td>Exact unassigned reporting instead of reconstructing pools by set difference</td><td><span class="chip adopt">Adopt</span></td></tr>
+      <tr><td><code>IteratedLocalSearchCallbacks.on_best</code></td><td>Cost curves per solve → convergence profiles in the baseline harness</td><td><span class="chip adopt">Adopt</span></td></tr>
+      <tr><td><code>VehicleType.fixed_cost</code> negative values allowed</td><td>A lever to push route_efficiency toward more, shorter routes if consolidation tuning stalls</td><td><span class="chip watch">Keep in pocket</span></td></tr>
+      <tr><td>Duration matrix per <code>Profile</code>; <code>service_duration</code>; client/depot/vehicle <code>tw_early/tw_late</code>; <code>shift_duration</code>; <code>release_time</code></td><td>Full time machinery: office arrival deadlines, per-stop dwell, shift start windows — zero solver migration when OSRM durations arrive</td><td><span class="chip pilot">Rehearse with synthetic durations</span></td></tr>
+      <tr><td>Client <code>tw_early/tw_late</code> as detour caps</td><td>The <em>only</em> clean way to bound a per-user detour (PyVRP has per-route <code>max_distance</code> but no per-client detour constraint)</td><td><span class="chip watch">When deadlines become data</span></td></tr>
+    </tbody>
+  </table></div>
+  <p class="prose"><strong>Note:</strong> the old <code>AbsoluteGap</code>/<code>RelativeGap</code> stop criteria no longer exist in 0.14 (dropped in the ILS rework) — don't plan around them. <strong>Eliminated with cause:</strong> VROOM (no prize model — breaks route_efficiency/road_aware), Timefold Python (dormant 19+ months), LKH-3 (academic/non-commercial license only), python-tsp (stale, redundant — our exact ≤8-stop brute force already covers ordering), commercial VRP APIs (per-call cost + home-address egress, the same economics that removed the Google engine). <strong>Watch:</strong> PyVRP Enterprise (Applied Routing) is the only drop-in that expresses client-client compatibility + sequencing relations in-solver — the sanctioned path if gender-pairing ever becomes a hard, auditable product requirement.</p>
+</section>
+
+<section id="safety">
+  <div class="seceye">Finding 3</div>
+  <h2>Safety mode: keep the layering, sharpen both layers</h2>
+  <p class="prose">The constraint — every female-carrying route carries ≥ <code>min_male_required</code> males, a female never boards first — has no direct academic VRP literature (closest analogues: school-bus attendant assignment, women-only pooling as a partition constraint). It is not expressible in open-source PyVRP, branch-and-price is months of work for no maintained library, and CP-SAT can't hold the full problem at scale in 3&nbsp;s. The literature-backed answer keeps our architecture and upgrades both layers:</p>
+  <ol class="prose">
+    <li><strong>In-solver incentive (cheap, new):</strong> in the safety profile only, give male clients a small prize bonus. Routes then <em>earn</em> more for carrying males, biasing the global solve toward male-bearing routes before repair starts — fewer violations to fix. Tune it so it can never outweigh the drop penalty (it must not rescue a genuinely bad route).</li>
+    <li><strong>Repair pass: greedy → ALNS-lite.</strong> Our pass is already an ALNS skeleton (swap/move/insert/demote) that happens to be deterministic-greedy. Add what the literature says works: randomized destroy (remove a violating route's females plus 1–2 random co-riders — string-removal-style), <strong>regret-2 insertion</strong> over gender-feasible positions only (better repair quality than cheapest-first), an <strong>ejection pool</strong> for users that can't re-insert (retried on the next destroy), accept only when violations strictly decrease, restart from best-known on stall, all inside a bounded budget (~2&nbsp;s of the 3&nbsp;s envelope). The demote-to-unassigned fallback stays unchanged. At 13 users greedy is already adequate — this future-proofs 100–500 users, where greedy swap cascades get stuck. Gate on measured violation-rate-after-repair.</li>
+    <li><strong>Male-first sequencing unchanged</strong> — it's sequencing, not assignment, it's production-validated, and it matches India's strongest real-world precedent (MoveInSync's "Male Buddy" guarantees a male is dropped last; their marshal rule triggers on female-first pickup).</li>
+    <li><strong>CP-SAT reference model (pilot, ≤ ~50 users):</strong> assignment booleans + per-driver <code>AddCircuit</code> + the min-male rule as a plain linear cut (<code>Σ males(u,v) ≥ min_male · used_v</code>) + no-female-first as forbidden first arcs. Solves small shifts in seconds-to-minutes and gives the safety mode something it has never had: an auditable <em>"no feasible repair exists"</em> answer instead of demote-and-log. Use it nightly / as an exactness reference to score the ALNS pass — keep ALNS as production.</li>
+  </ol>
+</section>
+
+<section id="pools">
+  <div class="seceye">Finding 4</div>
+  <h2>Driver pools &amp; objective: prune before solving</h2>
+  <p class="prose">With 1,456 available drivers and 13 users, the solver's fixed-cost mechanism alone picks drivers poorly — prize-collecting penalizes far <em>users</em>, not far <em>drivers</em>, and 1,450 vehicle types waste the search on spurious haversine noise at range.</p>
+  <ul class="prose">
+    <li><strong>Geometric detour pre-filter (adopt now):</strong> keep a driver only if their home sits within a detour bound of the user hull (e.g. <code>d(home, office) ≤ d(office, farthest user) + Δ</code>, Δ ≈ 25–40% of a typical route). One sort over haversine distances, O(D log D): 1,450 → ~30–80 candidate types. Matrix size, model build, and repair-pass costs all become linear in the candidate set.</li>
+    <li><strong>Don't pre-sparsify the matrix itself.</strong> PyVRP's local search already restricts operator evaluation to a granular k-nearest neighbourhood (benchmark default k=20). A 1500×1500 matrix is ≤18&nbsp;MB of int32 — full dense is fine. Today the matrix build (cache-hits making it cheap) is not the bottleneck; with pruning it stays that way as users grow.</li>
+    <li><strong>Per-user detour caps</strong> — a service-quality guard the current model lacks (a required profile can legally build a 30&nbsp;km detour for one user) — are only cleanly expressible as per-client time windows. Interim: post-check the detour distribution per run and surface outliers in metrics; enforce properly when OSRM durations arrive.</li>
+    <li><strong>Objective stays a weighted sum</strong> (fixed cost + distance + prize); lexicographic safety&nbsp;&gt;&nbsp;coverage&nbsp;&gt;&nbsp;distance isn't native in PyVRP, and the hard post-repair already covers the safety layer. Keep <code>vehicle_fixed_cost_km</code> meaningful — it is the knob that separates "fewest fullest cabs" from "smooth direct routes".</li>
+  </ul>
+</section>
+
+<section id="dynamic">
+  <div class="seceye">Finding 5 · Future</div>
+  <h2>Live reoptimization: an event pattern to grow into</h2>
+  <p class="prose">Batch-per-shift is the right primary decision — the Alonso-Mora trip-vehicle machinery exists for vehicles already en route carrying riders, which a static commuter batch doesn't have; HGS/ILS global search dominates it in quality per CPU-second here. What's worth borrowing is the <strong>event-driven repair</strong> pattern for the day driver no-shows and user cancellations become live events:</p>
+  <ol class="prose">
+    <li><strong>Freeze:</strong> routes untouched by the event leave the model entirely (users on them stop being variables).</li>
+    <li><strong>Seed &amp; re-solve:</strong> affected driver's users + pooled unassigned users + pre-filtered candidate drivers form a subproblem; fast PyVRP re-solve warm-started from the old plan (sub-second at that size), or the ALNS repair in safety mode.</li>
+    <li><strong>Escalate:</strong> &gt;~20% of routes affected → full re-solve; otherwise never re-decide frozen legs mid-shift.</li>
+  </ol>
+</section>
+
+<section id="platform">
+  <div class="seceye">Finding 6</div>
+  <h2>Platform stack</h2>
+
+  <h3>Serving: the solve releases the GIL — verified</h3>
+  <p class="prose">Tested empirically on our own pin: during a 2&nbsp;s PyVRP solve in a background thread, the main thread executed 16.9M loop iterations — <strong>the solve fully releases the GIL</strong>. So the right pattern for the 3&nbsp;s CPU-bound solve under FastAPI is a threadpool offload (<code>await anyio.to_thread.run_sync(...)</code>): the event loop stays responsive and concurrent requests don't queue behind a solve. <code>MaxRuntime</code> is wall-clock, so offloading doesn't distort the budget. No process pool, no job queue needed at this scale.</p>
+
+  <h3>Pydantic v1 is end-of-life</h3>
+  <p class="prose">v1's final release is <strong>1.10.27 (2026-10-29)</strong>, which shipped the last security fixes; v1 — including the <code>pydantic.v1</code> namespace in v2 — now receives <strong>no further fixes, security included</strong>. The response schema's v1 idioms (<code>root_validator</code>, <code>class Config</code>, Optional None-filling, field-order = JSON-key-order) map to v2 (<code>model_validator</code>, <code>model_config</code>; v2 preserves field declaration order), but the None-filling and validation semantics differ enough that this must ride behind the existing golden-parity tests, not ahead of them. Budget 2–4 days.</p>
+
+  <h3>Storage &amp; history</h3>
+  <ul class="prose">
+    <li><strong>Distance cache:</strong> the JSON per-pair cache is fine at current scale. SQLite (stdlib, zero ops) becomes worth it past ~100k entries or if concurrent writers appear — no trigger today.</li>
+    <li><strong>Assignment history — the real gap:</strong> every run overwrites <code>outputs/drivers_and_routes.json</code>; there is no history to measure drift, tune profiles, or settle disputes against. Cheapest step: append one JSONL metrics line per run (mode, solve_seconds, objective, routes, assigned/unassigned, detour stats, repair stats). Graduate to SQLite when a dashboard or audit need lands.</li>
+    <li><strong>Eval harness:</strong> extend the existing <code>baseline_metrics.py</code> with per-user detour distribution (vs direct trip), violation-rate-after-repair, driver-activation counts, and cost curves via <code>on_best</code>. Property tests (capacity never exceeded, no double assignment, routes end at office, no rule-violating safety route) partially exist in the unit suites — extend, don't rebuild. Golden parity stays the regression gate.</li>
+    <li><strong>CI floor:</strong> <code>ruff</code> (lint+format) + <code>pytest</code> running the existing unit suites. Nothing more — no enterprise bloat on a 1–2 person service.</li>
+    <li><strong>H3/S2 spatial indexing, clustering:</strong> analytics-only if ever; keep both out of the solve path. The global solve already beat cluster-first pipelines — don't reintroduce decomposition at any scale this system will see (&gt;1000 users or sub-second budgets would be the trigger, per the literature, and neither is in view).</li>
+  </ul>
+</section>
+
+<section id="ml">
+  <div class="seceye">Finding 7</div>
+  <h2>ML: the honest read</h2>
+  <ul class="prose">
+    <li><strong>Neural combinatorial optimization (POMO, attention models, RouteFinder-style unified models):</strong> still behind ILS/HGS-class solvers on solution quality at practical sizes — the PyVRP benchmark standing (0.22% gap) <em>is</em> the reference those papers compare against. Learned models matter when budgets are milliseconds or GPUs are already in the fleet; neither is our situation. <span class="chip watch">Watch annually</span></li>
+    <li><strong>RL for dynamic dispatch:</strong> not production-mature; the event-driven repair pattern above covers our actual future need with deterministic, debuggable code. <span class="chip watch">Watch</span></li>
+    <li><strong>Demand forecasting:</strong> for a single office, a seasonal-naive per-shift-per-zone count (last N same-shifts) is nearly free and becomes useful only when driver-pool sizing or proactive fleet requests become a thing. ML forecasting is unjustified at one site. <span class="chip watch">When pools matter</span></li>
+    <li><strong>LLMs:</strong> genuinely useful niches are ops-side — a log/shift query copilot, support triage on assignment complaints. None block the roadmap. <span class="chip watch">Optional</span></li>
+  </ul>
+</section>
+
+<section id="gap">
+  <div class="seceye">Finding 8</div>
+  <h2>Feature gaps vs India's commercial ETS products</h2>
+  <p class="prose">Against MoveInSync and Routematic, the <strong>algorithm core is at parity conceptually</strong> — their edge is ops data, not math. The male-first rule matches MoveInSync's Male Buddy precedent. The real gaps are product surface, named here for planning, not in the algorithm roadmap:</p>
+  <div class="scroll"><table class="data">
+    <thead><tr><th>Capability</th><th>ucruise today</th><th>Commercial ETS</th><th>Closure path</th></tr></thead>
+    <tbody>
+      <tr><td>No-show / cancellation handling</td><td>Batch-only</td><td>Automated re-dispatch on exceptions</td><td>Event-driven repair pattern (Finding 5) — highest-leverage algorithmic next step after Phase 2</td></tr>
+      <tr><td>Live tracking / employee ETA</td><td>None</td><td>Real-time tracking, ETAs</td><td>Needs road durations (OSRM) first; then a tracking surface — product work, not algorithm</td></tr>
+      <tr><td>Driver app / trip lifecycle</td><td>Server-side only</td><td>Trip start/end, OTP</td><td>Out of scope here</td></tr>
+      <tr><td>SOS / safe-reach verification</td><td>None</td><td>SOS + 3-tier safe reach</td><td>Product/compliance decision</td></tr>
+      <tr><td>OTA/OTD &amp; utilization analytics</td><td>Log lines + local dashboard</td><td>OTA/OTD dashboards (97% claims)</td><td>Run-history (Finding 6) is the data foundation</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="roadmap">
+  <div class="seceye">Plan</div>
+  <h2>Phased roadmap</h2>
+  <div class="scroll"><table class="data">
+    <thead><tr><th>Phase</th><th>Work</th><th>Effort</th><th>Gate / trigger</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><strong>1 — Road truth<br><span class="chip new">weeks 1–2</span></strong></td>
+        <td>OSRM v6 Docker + regional extract (150&nbsp;km buffer) wired into the chain; GPS snapping with sanity rules; solver quick wins (warm start, <code>NoImprovement</code>, <code>unplanned()</code>, cost curves); detour-distribution metric; <code>ruff</code> + <code>pytest</code> floor. 20-pair road-vs-Google spot check before flipping default (the Nov plan's own caveat).</td>
+        <td>~1.5–2 weeks</td>
+        <td>Distance source in metadata reads <code>osrm</code>; parity harness green; detour outliers visible</td>
+      </tr>
+      <tr>
+        <td><strong>2 — Safety &amp; platform<br><span class="chip new">weeks 3–6</span></strong></td>
+        <td>Male-prize incentive + ALNS-lite repair (regret-2, destroys, ejection pool, restarts); CP-SAT reference pilot; pydantic v2 migration behind goldens; JSONL run history; driver pre-filter.</td>
+        <td>~3–4 weeks</td>
+        <td>Violation-rate-after-repair improves or holds at lower cost; goldens pass on v2; history file landing per run</td>
+      </tr>
+      <tr>
+        <td><strong>3 — Time &amp; events<br><span class="chip watch">when triggered</span></strong></td>
+        <td>Duration matrix → time windows (shift deadlines as depot/vehicle <code>tw_late</code>, per-user detour caps as client windows — rehearsed in Phase 2); event-driven no-show repair; fleet-GPS <code>speeds.csv</code> traffic; SQLite history; Mappls quote if OSM quality concerns.</td>
+        <td>2–4 weeks each, independent</td>
+        <td>Trigger: deadlines arrive as data · no-shows become live events · pool growth · OSM spot-check failures</td>
+      </tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="risks">
+  <div class="seceye">Open items</div>
+  <h2>Risks &amp; open questions</h2>
+  <ul class="prose">
+    <li><strong>Docker availability on the prod box</strong> — the one new ops dependency. If prod can't run Docker, osrm-backend compiles from source on Linux (cmake/boost/lua); the container is a convenience, not a requirement. Confirm with the operator before the pilot.</li>
+    <li><strong>OSM India minor-road completeness</strong> is imperfect but actively improving. Mitigations: snap+ratio sanity rules, the 20-pair spot check, and a Mappls quote in the back pocket. ODbL attribution owed if map data is ever exposed beyond internal use.</li>
+    <li><strong>Warm starts must stay in-memory</strong> — a persisted <code>Solution</code> carries user data; keep it per-profile in process memory only.</li>
+    <li><strong>Matrix build at pool growth</strong> — (300 users + 1,450 homes)² ≈ 3M cells is hundreds of MB if built as naive Python lists; flat arrays + the driver pre-filter keep it a non-issue.</li>
+    <li><strong>Commercial-API ToS traps:</strong> Google/Mapbox forbid storing results (incompatible with the stamped cache) and Mapbox's terms likely prohibit server-side automated bulk queries; HERE permits 30-day caching. Don't feed commercial results into the persistent cache.</li>
+    <li><strong>Solver-behavior changes are quarterly</strong> — PyVRP's ILS rework already dropped documented stop criteria once. Pin <code>pyvrp>=0.14.1,&lt;0.15</code> and treat minor bumps as explicit decisions.</li>
+  </ul>
+</section>
+
+<footer class="sources" id="sources">
+  <h2>Sources — verified 2026-12-10</h2>
+  <ul>
+    <li><strong>PyVRP:</strong> <a href="https://pyvrp.org/stable/api/pyvrp.html">API docs</a> · <a href="https://github.com/PyVRP/PyVRP/releases">releases (0.14.1, 2026-10-16)</a> · <a href="https://arxiv.org/abs/2403.13795">Wouda &amp; Lan, INFORMS JOC (benchmarks 0.22%/0.40%)</a> · <a href="https://dev.appliedrouting.com/">PyVRP Enterprise (compatibility constraints)</a></li>
+    <li><strong>OSRM:</strong> <a href="https://github.com/Project-OSRM/osrm-backend/releases">v6.0.0 (Dec 2025)</a> · <a href="https://project-osrm.org/docs/v26.4.0/http">HTTP API (/table, /nearest, /match)</a> · <a href="https://download.geofabrik.de/asia/india.html">Geofabrik India extracts</a> · <a href="https://github.com/Project-OSRM/osrm-backend/issues/6018">10k×10k table ≈ 8s</a> · <a href="https://github.com/Project-OSRM/osrm-backend/issues/5503">speeds.csv traffic updates</a></li>
+    <li><strong>Commercial pricing:</strong> <a href="https://developers.google.com/maps/billing-and-pricing/pricing">Google Maps pricing (updated 2026-12-09)</a> · <a href="https://developers.google.com/maps/billing-and-pricing/pricing-india">Google India pricing</a> · <a href="https://www.geocod.io/distance-matrix-api-pricing-comparison">distance-matrix pricing comparison (geocod.io, 2026-07)</a> · <a href="https://docs.here.com/routing/docs/matrix-v8-intro">HERE Matrix v8</a> · <a href="https://about.mappls.com/api/routes-and-navigation">Mappls routes &amp; navigation</a></li>
+    <li><strong>Algorithms:</strong> <a href="https://arxiv.org/abs/1608.06318">Alonso-Mora et al. 2017 (PNAS, trip-vehicle assignment)</a> · <a href="https://doi.org/10.1016/j.ejor.2012.08.015">Pillac et al. 2013 (dynamic VRP review, EJOR)</a> · Ropke &amp; Pisinger 2006/2007 (ALNS, Transportation Science / C&amp;OR) · <a href="https://arxiv.org/abs/1908.09486">Christiaens &amp; Vanden Berghe 2020 (SISR, ejection pools)</a> · <a href="https://arxiv.org/abs/2104.04964">Dumez, Tilk, Ehrgott 2021 (regret insertion)</a> · <a href="https://d-krupke.github.io/cpsat-primer/advanced_modelling.html">CP-SAT primer (AddCircuit modelling)</a> · Toth &amp; Vigo 2003 (granular tabu search, INFORMS JOC)</li>
+    <li><strong>India ETS practice:</strong> <a href="https://help.moveinsync.com">MoveInSync help center (Male Buddy, marshal rule, safe-reach)</a> · <a href="https://www.routematic.com">Routematic</a></li>
+    <li><strong>Platform:</strong> <a href="https://pydantic.dev/articles/pydantic-validation-next-steps">Pydantic v1/v2 support status (v1 EOL)</a> · <a href="https://github.com/pydantic/pydantic/releases">Pydantic releases (1.10.27 final, 2026-10-29)</a></li>
+  </ul>
+  <p class="fineprint">Compiled 2026-12-10 from four parallel research streams (solver landscape, road-distance engines, matching &amp; safety algorithms, platform stack) plus in-repo verification: PyVRP pin confirmed current via <code>uv.lock</code>; GIL release tested empirically on the installed 0.14.1; instance scales read from local baseline metrics and output captures. No user PII is included in this report.</p>
+</footer>
+
+</div>

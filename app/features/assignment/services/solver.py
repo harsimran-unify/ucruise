@@ -8,18 +8,35 @@ One global PyVRP solve; every mode is a profile of the same model:
   - Every driver is a vehicle type with capacity (seats), starting at their
     own depot (home coordinates) and ending at the shared office depot —
     PyVRP 0.14+ supports per-vehicle-type start/end depots natively.
-  - Every user is an OPTIONAL client with demand 1 seat and a prize equal to
-    the profile's drop penalty. Assignment policy: when the fleet can seat
-    everyone, all clients are REQUIRED — nobody is dropped; the penalty
-    only bites when capacity is genuinely insufficient.
+  - Every user is a client with demand 1 seat and a prize equal to
+    the profile's drop penalty. Per-profile assignment policy ("required"
+    flag, decided 2026-12-10): required profiles mark every client
+    REQUIRED when the fleet can seat everyone (nobody dropped); optional
+    profiles let the solver drop a user whose pickup costs more than the
+    prize (smooth routes over coverage). When capacity is genuinely
+    insufficient, every profile falls back to optional — required clients
+    with too few seats would make the instance infeasible.
   - Distances come from the routing helpers (helpers/routing): the Google
     matrix engine when enabled, cached haversine otherwise.
   - Profiles (app/core/config.json "solver".profiles) differ by vehicle
-    fixed cost and drop penalty:
-      route_efficiency              - moderate consolidation
-      capacity_optimization         - high fixed cost -> fewer, fuller vehicles
-      balanced_optimization         - low fixed cost -> more vehicles
-      road_aware_route_optimization - same model; matrix gives road truth
+    fixed cost, drop penalty, and the required flag:
+      capacity_optimization         - high fixed cost, required: fewest,
+                                      fullest cabs, everyone assigned
+      balanced_optimization         - middle fixed cost, required: everyone
+                                      assigned, moderate consolidation
+      route_efficiency              - low fixed cost, optional: smooth
+                                      direct routes, more cabs fine, users
+                                      may stay unassigned
+      road_aware_route_optimization - route_efficiency twin; the road
+                                      matrix applies when a road engine
+                                      is enabled
+  - Rescue pass (decided 2026-12-10): profiles with "rescue_dropped": true
+    (route_efficiency spec) never leave a user behind while an idle cab
+    exists — users dropped by the zigzag guard get their own DIRECT routes
+    on idle cabs in a second solve; a user stays unassigned only when no
+    idle cab can seat them (or the optional max_rescue_km cap trips).
+    Zigzag (route shape) and coverage (assigned vs not) are separate
+    decisions.
   - Pickup ordering is applied by the workflow (workflows/assignment.py)
     on top of the returned routes — ordering is orchestration, not part
     of the solve.
@@ -124,11 +141,15 @@ def solve_instance(users: List[Dict[str, Any]],
     Each route is ordered pickups for the driver whose vehicle-type index
     matches the route's position in the returned list (index = driver idx).
 
-    Assignment policy: when the fleet can physically seat every user
-    (total capacity >= users), all clients are REQUIRED — nobody is
-    dropped, however expensive their pickup is. The drop-penalty mechanism
-    only kicks in when capacity is genuinely insufficient, so the solver
-    then drops the least-attractive (farthest) users instead of failing.
+    Assignment policy (per-profile "required" flag, decided 2026-12-10):
+    required profiles keep the assign-all rule — when the fleet can
+    physically seat every user, all clients are REQUIRED and nobody is
+    dropped. Optional profiles treat users as OPTIONAL clients with
+    prize = drop penalty: a user whose pickup costs more than the prize
+    stays unassigned (route_efficiency spec — smooth routes over
+    coverage). When capacity is genuinely insufficient every profile goes
+    optional, so the solver drops the least-attractive (farthest) users
+    instead of failing on an infeasible instance.
     """
     from pyvrp import Model
     from pyvrp.stop import MaxRuntime
@@ -138,7 +159,16 @@ def solve_instance(users: List[Dict[str, Any]],
         return [], list(range(n_users))
 
     total_seats = sum(int(d.get("capacity") or 0) for d in drivers)
-    assign_all = total_seats >= n_users
+    capacity_ok = total_seats >= n_users
+    # Per-profile assignment policy ("required" flag, decided 2026-12-10):
+    # required profiles (capacity, balanced, safety) keep the assign-all
+    # rule; optional profiles (route_efficiency, road_aware) let the solver
+    # drop users whose pickup costs more than the drop penalty. Capacity
+    # insufficiency always forces optional (required clients with too few
+    # seats would be infeasible).
+    profile_required = bool(profile.get("required",
+                                        config.SOLVER_PROFILE_DEFAULT["required"]))
+    assign_all = capacity_ok and profile_required
 
     drop_penalty_m = int(round(profile.get("drop_penalty_km",
                                             config.SOLVER_PROFILE_DEFAULT["drop_penalty_km"]) * 1000))
@@ -173,6 +203,10 @@ def solve_instance(users: List[Dict[str, Any]],
     if assign_all:
         logger.info(f"🧩 Fleet capacity {total_seats} >= {n_users} users: "
                     "assigning everyone (no drops)")
+    elif capacity_ok:
+        logger.info(f"🧩 Fleet capacity {total_seats} >= {n_users} users, "
+                    f"profile allows drops (prize {drop_penalty_m / 1000:.0f} km): "
+                    "users may stay unassigned for smoother routes")
 
     for d, depot in enumerate(home_depots):
         mod.add_vehicle_type(
@@ -199,6 +233,104 @@ def solve_instance(users: List[Dict[str, Any]],
             visited.update(stops)
     dropped = [i for i in range(n_users) if i not in visited]
     return routes, dropped
+
+
+def solve_with_rescue(users: List[Dict[str, Any]],
+                      drivers: List[Dict[str, Any]],
+                      office: Tuple[float, float],
+                      profile: Dict[str, Any],
+                      runtime_seconds: float,
+                      seed: int,
+                      km_matrix: Optional[List[List[float]]] = None
+                      ) -> Tuple[List[List[int]], List[int], Dict[str, int]]:
+    """Pass-1 solve + optional rescue pass (decided 2026-12-10).
+
+    Pass 1 is the plain solve_instance (profile knobs: zigzag guard via the
+    drop penalty, consolidation via the fixed cost). Profiles with
+    "rescue_dropped": true then run a SECOND solve for the users pass 1
+    dropped: idle cabs only, clients required, zero fixed cost, huge prize —
+    every rescued user gets a DIRECT route (cab home -> pickups -> office);
+    the solver pairs nearby dropped users onto one cab only when that is
+    the cheaper direct option. Users stay unassigned only when no idle cab
+    can seat them (capacity exhausted) or the optional "max_rescue_km"
+    profile cap trips.
+
+    Returns (routes_by_driver, dropped, rescue_stats) — same route format
+    as solve_instance, plus stats for metadata:
+      {"re_routed": n, "still_unassigned": n, "cabs_used": n}
+    """
+    n_users, n_drivers = len(users), len(drivers)
+    if km_matrix is None:
+        chain = get_routing_chain()
+        coords = [(u["latitude"], u["longitude"]) for u in users] + \
+                 [(d["latitude"], d["longitude"]) for d in drivers] + [office]
+        km_matrix = chain.matrix_km(coords)
+
+    routes_by_driver, dropped = solve_instance(
+        users, drivers, office, profile, runtime_seconds, seed,
+        km_matrix=km_matrix)
+
+    stats = {"re_routed": 0, "still_unassigned": len(dropped), "cabs_used": 0}
+    if not dropped or not profile.get(
+            "rescue_dropped", config.SOLVER_PROFILE_DEFAULT["rescue_dropped"]):
+        return routes_by_driver, dropped, stats
+
+    dropped_idxs = sorted(dropped)
+    used = {d for d, stops in enumerate(routes_by_driver) if stops}
+    idle = [d for d in range(n_drivers) if d not in used]
+    if not idle:
+        logger.info(f"🛟 Rescue pass skipped: {len(dropped_idxs)} user(s) "
+                    "dropped but no idle cab remains")
+        return routes_by_driver, dropped, stats
+
+    logger.info(f"🛟 Rescue pass: {len(dropped_idxs)} dropped user(s), "
+                f"{len(idle)} idle cab(s) — direct routes")
+
+    rescue_users = [users[i] for i in dropped_idxs]
+    rescue_drivers = [drivers[d] for d in idle]
+    office_idx = n_users + n_drivers
+    idx_map = dropped_idxs + idle + [office_idx]
+    sub_matrix = [[km_matrix[a][b] for b in idx_map] for a in idx_map]
+
+    # Required clients + zero fixed cost + huge prize: serve everyone who
+    # fits (pairing nearby users when cheaper), drop only on real capacity
+    # shortage. The tiny instance converges fast — cap its runtime.
+    rescue_profile = {"drop_penalty_km": 100000.0,
+                      "vehicle_fixed_cost_km": 0.0,
+                      "required": True}
+    rescue_routes, rescue_dropped = solve_instance(
+        rescue_users, rescue_drivers, office, rescue_profile,
+        min(float(runtime_seconds), 1.0), seed, km_matrix=sub_matrix)
+
+    max_rescue_km = profile.get("max_rescue_km")
+    still_dropped = {dropped_idxs[i] for i in rescue_dropped}
+    for pos, stops in enumerate(rescue_routes):
+        if not stops:
+            continue
+        d = idle[pos]
+        global_stops = [dropped_idxs[i] for i in stops]
+        if max_rescue_km is not None:
+            home = n_users + d
+            km = km_matrix[home][global_stops[0]]
+            for a, b in zip(global_stops, global_stops[1:]):
+                km += km_matrix[a][b]
+            km += km_matrix[global_stops[-1]][office_idx]
+            if km > float(max_rescue_km):
+                logger.warning(f"🛟 Rescue route on {drivers[d]['driver_id']} "
+                               f"exceeds max_rescue_km ({km:.1f} > "
+                               f"{float(max_rescue_km)}) - users stay unassigned")
+                still_dropped.update(global_stops)
+                continue
+        routes_by_driver[d] = global_stops
+        stats["re_routed"] += len(global_stops)
+        stats["cabs_used"] += 1
+
+    final_dropped = sorted(still_dropped)
+    stats["still_unassigned"] = len(final_dropped)
+    logger.info(f"🛟 Rescue done: {stats['re_routed']} user(s) on direct "
+                f"routes ({stats['cabs_used']} cab(s)), "
+                f"{len(final_dropped)} still unassigned")
+    return routes_by_driver, final_dropped, stats
 
 
 def run_solver_assignment(source_id: str,
@@ -230,7 +362,7 @@ def run_solver_assignment(source_id: str,
         raise ValueError(f"Empty instance: {len(users)} users, {len(drivers)} drivers")
 
     t0 = time.time()
-    routes_by_driver, dropped = solve_instance(
+    routes_by_driver, dropped, rescue_stats = solve_with_rescue(
         users, drivers, office, profile,
         float(cfg.get("runtime_seconds", 3.0)), int(cfg.get("seed", 1)))
     solve_seconds = time.time() - t0
@@ -277,6 +409,7 @@ def run_solver_assignment(source_id: str,
         "profile": profile,
         "solve_seconds": round(solve_seconds, 3),
         "distance_source": get_routing_chain().best_engine_name(),
+        "rescue": rescue_stats,
     }
     return {
         "mode": label,

@@ -52,7 +52,15 @@ SOLVER_DEFAULTS = {
     "vehicle_fixed_cost_km": 6.0,
     "profiles": {},
 }
-SOLVER_PROFILE_DEFAULT = {"drop_penalty_km": 40.0, "vehicle_fixed_cost_km": 6.0}
+# Per-profile knobs. "required" is the assignment-policy flag (decided
+# 2026-12-10): required profiles assign everyone when the fleet can seat
+# them (2026-12-02 policy); optional profiles (route_efficiency spec) let
+# the solver drop users whose pickup costs more than the drop penalty.
+# "rescue_dropped" (decided 2026-12-10) runs the rescue pass: users the
+# zigzag guard dropped get DIRECT routes on idle cabs — unassigned only
+# when cabs run out. Optional "max_rescue_km" caps a rescue route's km.
+SOLVER_PROFILE_DEFAULT = {"drop_penalty_km": 40.0, "vehicle_fixed_cost_km": 6.0,
+                          "required": True, "rescue_dropped": False}
 
 
 def ensure_env_loaded() -> None:
