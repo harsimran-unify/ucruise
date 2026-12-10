@@ -100,7 +100,7 @@ Engine chain, haversine always last: the **OSRM engine** (`osrm.py`, in-process 
 
 ## Caches
 
-- Routing distance cache: `helpers/routing/cache/point_distances.json` with per-entry engine stamps — **gitignored**. Size-capped (`cache_max_entries`, evicts oldest half at 50k) and has no expiry.
+- Routing distance cache: **RETIRED 2026-12-10** (`routing.cache_enabled: false` — decided after prod served pre-OSRM haversine entries to the ordering TSP; every distance is now computed fresh each run). The `PointDistanceCache` code stays but is never constructed; if it is ever re-enabled, its lookup must first gain the engine-stamp guard (serve an entry only when its stamp matches the engine that would answer now — the cache module docstring has predicted this guard since its inception). `helpers/routing/cache/point_distances.json` (gitignored, holds PII) can be deleted wherever it exists.
 - Runtime outputs land in **`outputs/`** (gitignored, auto-created on first save): `drivers_and_routes.json` (read back by `GET /routes`), per-profile `drivers_and_routes_solver_{mode}.json`, and the harness-only `drivers_and_routes_all.json` (written by `localTesting/local_server.py`). Filenames are defined once in `app/core/config.py` (`MAIN_OUTPUT_FILE`, `SOLVER_OUTPUT_FMT`, `ALL_OUTPUT_FILE`).
 - The whole-result algorithm cache (`routesCache/`) was legacy-only and deleted.
 
