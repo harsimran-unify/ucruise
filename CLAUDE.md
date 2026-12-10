@@ -45,7 +45,7 @@ Key endpoints: `POST /assign-drivers/{source_id}/{parameter}/{string_param}/{cho
 ## Configuration
 
 - `.env` at project root (gitignored): `API_URL`, `API_AUTH_TOKEN` (external data API), `GOOGLE_MAPS_API_KEY` (currently unused — the Google matrix engine was removed 2026-12-07; kept in case a road engine returns).
-- `config.json` lives in **`app/core/`**, beside its only reader `app/core/config.py` (`git mv`'d from the project root; golden-regeneration edits go there now). Contents: `office_latitude/longitude`, `mode_configs.female_safety_optimization` (`min_male_required_for_female_safety`, `allow_female_only_assignment`), `solver` (enabled flag, runtime_seconds, seed, drop_penalty_km, vehicle_fixed_cost_km, `profiles` per mode incl. `safety` — each profile: `drop_penalty_km`, `vehicle_fixed_cost_km`, `required`, `rescue_dropped`, optional `max_rescue_km`), `routing` (`engines: ["haversine"]`, cache settings — the Google matrix engine was removed 2026-12-07, recoverable from git). There is no `route_ordering` block — solver TSP is the only ordering optimizer and has no order cache.. All paths/config resolve through `app/core/config.py` (project-root-anchored via `__file__`, so CWD no longer matters) — **no other module opens config.json**.
+- `config.json` lives in **`app/core/`**, beside its only reader `app/core/config.py` (`git mv`'d from the project root; golden-regeneration edits go there now). Contents: `office_latitude/longitude`, `mode_configs.female_safety_optimization` (`min_male_required_for_female_safety`, `allow_female_only_assignment`), `solver` (enabled flag, runtime_seconds, seed, drop_penalty_km, vehicle_fixed_cost_km, `profiles` per mode incl. `safety` — each profile: `drop_penalty_km`, `vehicle_fixed_cost_km`, `required`, `rescue_dropped`, optional `max_rescue_km`), `routing` (`engines: ["osrm", "haversine"]`, cache settings, `osrm` sub-block: `enabled` — **the flip gate, false until the 20-pair spot check passes** (see docs/osrm-setup.md), `dataset_path`, `snap_radius_m`, `max_table_locations`). There is no `route_ordering` block — solver TSP is the only ordering optimizer and has no order cache.. All paths/config resolve through `app/core/config.py` (project-root-anchored via `__file__`, so CWD no longer matters) — **no other module opens config.json**.
 - The legacy clustering/merging knobs are gone with the legacy pipelines.
 
 ## Assignment flow (main.py → workflows/assignment.py)
@@ -85,13 +85,18 @@ app/features/assignment/
     data/external_api.py                  external API client (Bearer GET)
     data/output_builder.py                assembles payloads via schemas; saves outputs/drivers_and_routes*.json; logs metrics
     pricebook/calculator.py               pricebook nearest the farthest user → price_book_id (defaults to 1 on any gap)
-    routing/                              distance chain: cached haversine (Google matrix engine removed 2026-12-07,
-                                          recoverable from git); (__init__, engine, cache)
+    routing/                              distance chain: OSRM engine (in-process osrm-bindings, dataset built by
+                                          dataset_builder/, gated by routing.osrm.enabled — see docs/osrm-setup.md)
+                                          with cached haversine always last; (__init__, engine, osrm, cache)
     ordering/                             pickup sequencing: solver.py (TSP — the only optimizer); the ordering
                                           step is the workflow's _order_pickups (no order cache — TSP is free)
 ```
 
 No `__init__.py` at `app/` top levels (implicit namespace packages); `routing/`, `ordering/` keep theirs; `pricebook/` and the other helper folders are namespace packages.
+
+## Routing distances (helpers/routing/)
+
+Engine chain, haversine always last: the **OSRM engine** (`osrm.py`, in-process via `osrm-bindings` — a main dependency since 2026-12-10, no extra needed: stable wheel on Linux/macOS, pinned dev wheel on Windows which bundles the CLI tools) answers matrices from a preprocessed dataset in `osrm-data/` (gitignored); **`routing.osrm.enabled` flipped to true on 2026-12-10 after the 20-pair spot check passed** (UC_unifytechsolutions Morning Shift: mean road/haversine ratio 1.39, median 1.34, 0/20 flagged — see `validate_routing.py`); see **docs/osrm-setup.md** for the full runbook. The dataset is built off-server by `app/features/assignment/dataset_builder/build_dataset.py` (default: Geofabrik northern-zone extract ~215 MB, md5-verified, no carving — `--pbf`/`--pbf-url` for a BBBike tighter extract, `--carve` for the WSL osmium path → `python -m osrm extract/partition/customize` with the vendored `profiles/car.lua`) — a manual, user-triggered job; prod receives only the finished folder. Any engine failure degrades per-cell to haversine, visible via `metadata.distance_source` ("osrm" vs "haversine"). The Google matrix engine was removed 2026-12-07 (recoverable from git); OSRM fills that same slot with zero per-call cost.
 
 ## Caches
 

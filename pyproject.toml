@@ -10,6 +10,16 @@ dependencies = [
     "requests",
     "python-dotenv",
     "pyvrp>=0.14.1",
+    # In-process OSRM engine (osrm-bindings) — runtime dep: the routing chain
+    # loads it whenever routing.osrm.enabled. Linux/macOS: stable wheels.
+    # Windows: 26.10.0.post1.dev0 — the only Windows build, and it bundles the
+    # CLI tools (osrm-extract/partition/customize .exe) so the dataset builder
+    # runs natively. Same upstream osrm-backend version as the stable Linux
+    # wheel, so datasets stay cross-compatible.
+    "osrm-bindings>=26.10.0; platform_system != 'Windows'",
+    "osrm-bindings==26.10.0.post1.dev0; platform_system == 'Windows'",
+    # pyosmium — dataset_builder's bbox carve (local, manual job; Windows-viable)
+    "osmium>=3.7",
 ]
 
 [dependency-groups]

@@ -124,3 +124,13 @@ def solver_profile(mode: str) -> dict:
 
 def solver_enabled() -> bool:
     return bool(solver_config().get("enabled", False))
+
+
+def osrm_dataset_path() -> "Path":
+    """OSRM dataset base file (tricity.osrm) — routing.osrm.dataset_path
+    from config.json; project-root-anchored when relative, so CWD never
+    matters (same rule as every other path)."""
+    cfg = (get_config().get("routing") or {}).get("osrm") or {}
+    raw = cfg.get("dataset_path") or "osrm-data/tricity.osrm"
+    p = Path(raw)
+    return p if p.is_absolute() else PROJECT_ROOT / p

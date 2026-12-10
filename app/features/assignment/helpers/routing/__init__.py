@@ -2,11 +2,12 @@
 routing — the road-distance service (see docs/route-optimization-research.md).
 
 One interface for road distances, engines in explicit fallback order.
-Today the chain is cached haversine only: the Google Routes matrix engine
-was removed on 2026-12-07 — its probe failed in every environment and the
-element budget declined every real-size matrix — and the system's route
-quality never depended on it. Recoverable from git history if a road
-engine is ever wanted (see docs/route-optimization-research.md).
+Engines: OSRM (in-process via osrm-bindings, dataset built off-server by
+app/features/assignment/dataset_builder — gated by routing.osrm.enabled,
+the flip switch after the 20-pair spot check) with cached haversine
+always last. The Google Routes matrix engine was removed on 2026-12-07
+(probe failures + element budget); OSRM fills that same slot with zero
+per-call cost.
 
 Config (app/core/config.py, "routing" block) decides engine order and
 cache path.
@@ -20,6 +21,7 @@ from typing import Optional
 from app.core.config import get_config
 
 from .engine import HaversineEngine, RoutingChain
+from .osrm import OsrmEngine
 from .cache import PointDistanceCache
 
 logger = logging.getLogger(__name__)
@@ -39,6 +41,7 @@ def _load_routing_config() -> dict:
         "cache_enabled": True,
         "cache_max_entries": 50000,
         "max_reasonable_ratio": 3.0,
+        "osrm": {},
     }
     # Values come from the cached config.json via app.core.config — the only
     # module that opens the file.
@@ -60,6 +63,18 @@ def get_routing_chain() -> RoutingChain:
         for name in cfg["engines"]:
             if name == "haversine":
                 engines.append(HaversineEngine())
+            elif name == "osrm":
+                osrm_cfg = cfg.get("osrm") or {}
+                if not osrm_cfg.get("enabled"):
+                    logger.warning("routing engine 'osrm' is configured but "
+                                   "disabled (routing.osrm.enabled=false) - "
+                                   "haversine stays active")
+                    continue
+                engines.append(OsrmEngine(
+                    dataset_path=osrm_cfg.get("dataset_path"),
+                    snap_radius_m=osrm_cfg.get("snap_radius_m", 200.0),
+                    max_table_locations=osrm_cfg.get("max_table_locations", 10000),
+                    algorithm=osrm_cfg.get("algorithm", "MLD")))
             else:
                 logger.warning(f"routing engine '{name}' is not available in "
                                "this build — ignoring (haversine stays the "

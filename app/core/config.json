@@ -21,9 +21,16 @@
     }
   },
   "routing": {
-    "engines": ["haversine"],
+    "engines": ["osrm", "haversine"],
     "cache_enabled": true,
     "cache_max_entries": 50000,
-    "max_reasonable_ratio": 3.0
+    "max_reasonable_ratio": 3.0,
+    "osrm": {
+      "enabled": true,
+      "dataset_path": "osrm-data/tricity.osrm",
+      "algorithm": "MLD",
+      "snap_radius_m": 200.0,
+      "max_table_locations": 10000
+    }
   }
 }

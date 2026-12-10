@@ -1,0 +1,245 @@
+"""
+OSRM engine — in-process road distances via osrm-bindings (decided
+2026-12-10). Fills the engine slot that held only haversine since the
+Google matrix engine was removed.
+
+The osrm-bindings package (>= 26.10.0, Linux/macOS wheels; optional
+dependency group "osrm" in pyproject.toml) loads a preprocessed .osrm
+dataset INSIDE this process — no HTTP server, no Docker. The dataset is
+built off-server by app/features/assignment/dataset_builder/build_dataset.py
+(Geofabrik extract -> osmium carve -> python -m osrm extract/partition/
+customize) and deployed as the folder named by routing.osrm.dataset_path.
+
+Behavior:
+  - matrix: one Table call (annotations=distance, meters) -> km matrix.
+    Coordinates OSRM cannot snap within snap_radius_m produce null cells,
+    which the RoutingChain fills row-wise from the next engine (haversine)
+    — degradation is visible in the returned matrix, never silent.
+  - snapping: every coordinate is pre-snapped via the Nearest service
+    (in-process, ~sub-ms), cached per raw coordinate for the process
+    lifetime. Snaps beyond snap_radius_m are flagged (snap_flags stat +
+    one warning per unique coordinate) — Indian residential geocodes are
+    routinely 10-100 m off a road; haversine absorbed that silently, this
+    engine surfaces it.
+  - sanity: road/straight ratios above the config max are counted
+    (ratio_flags stat); the chain's validate_road_distance already replaces
+    such cells with the straight-line value.
+  - engine access is serialized behind a lock: queries are milliseconds,
+    and this keeps the single in-process engine safely single-flight.
+
+Everything goes through RoutingEngine's never-raise wrappers: any failure
+(import missing, dataset corrupt, table error) yields a None matrix and
+the chain falls back to haversine. metadata.distance_source then reads
+"haversine", so a degraded run is observable.
+"""
+
+import logging
+import threading
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from app.core.config import osrm_dataset_path
+
+from .engine import RoutingEngine, haversine_km
+
+logger = logging.getLogger(__name__)
+
+
+class OsrmEngine(RoutingEngine):
+    """RoutingEngine over an in-process OSRM dataset (osrm-bindings)."""
+
+    name = "osrm"
+
+    def __init__(self, dataset_path: Optional[str] = None,
+                 snap_radius_m: float = 200.0,
+                 max_table_locations: int = 10000,
+                 algorithm: str = "MLD"):
+        super().__init__()
+        self._dataset_path = str(dataset_path or osrm_dataset_path())
+        self._snap_radius_m = float(snap_radius_m)
+        self._max_table_locations = int(max_table_locations)
+        self._algorithm = str(algorithm)        # dataset flavor: MLD (our builder) or CH
+        self._client = None                      # osrm.OSRM, loaded lazily once
+        self._client_lock = threading.Lock()
+        self._call_lock = threading.Lock()       # serialize engine queries
+        self._snap_lock = threading.Lock()
+        self._snapped: dict = {}                 # (lat, lon) -> (lat, lon) | None
+        self.stats.update({"table_calls": 0, "snap_flags": 0, "ratio_flags": 0})
+
+    # -- availability -------------------------------------------------------
+
+    def _probe_available(self) -> bool:
+        """Cheap check: dataset files present + bindings importable. The
+        dataset itself is loaded lazily on first query (it can take a
+        moment and ~GBs of RAM). 26.x toolchains don't write the base
+        .osrm marker file — its .properties sibling is the marker."""
+        base = Path(self._dataset_path)
+        if not (base.exists()
+                or (base.parent / (base.name + ".properties")).exists()):
+            return False
+        try:
+            import osrm  # noqa: F401
+        except ImportError:
+            return False
+        return True
+
+    def _get_client(self):
+        with self._client_lock:
+            if self._client is None:
+                import osrm
+                logger.warning(f"🛣️ OSRM engine loading dataset "
+                               f"{self._dataset_path} (one-time, in-process)")
+                # max_locations_distance_table defaults to 100 upstream —
+                # raise it so shift-scale matrices pass in one call. The
+                # algorithm must match the dataset flavor (our builder
+                # produces MLD via partition + customize); shared memory
+                # must be OFF (we load files, not an osrm-datastore).
+                try:
+                    self._client = osrm.OSRM(
+                        storage_config=self._dataset_path,
+                        algorithm=self._algorithm,
+                        use_shared_memory=False,
+                        max_locations_distance_table=self._max_table_locations,
+                        max_locations_viaroute=self._max_table_locations)
+                except TypeError:
+                    # Older signature: path-only constructor.
+                    self._client = osrm.OSRM(self._dataset_path)
+            return self._client
+
+    # -- binding adapters -----------------------------------------------------
+    #
+    # osrm-bindings wheels differ slightly in strictness: the 26.10 dev
+    # wheels require Coordinate objects and reject ctor kwargs like
+    # number_of_results, while older/other builds accept raw (lon, lat)
+    # tuples. Both verified forms are covered; failures degrade through the
+    # base class to haversine, never crash a request.
+
+    @staticmethod
+    def _wrap_coords(lonlat_list: List[Tuple[float, float]]):
+        import osrm
+        if hasattr(osrm, "Coordinate"):
+            try:
+                return [osrm.Coordinate((lon, lat)) for lon, lat in lonlat_list]
+            except Exception:
+                pass
+        return [tuple(p) for p in lonlat_list]
+
+    @staticmethod
+    def _set_annotations(params) -> None:
+        import osrm
+        try:
+            params.annotations = "distance"          # 26.10 wheels: plain string
+        except Exception:
+            if hasattr(osrm, "TableAnnotationsType"):
+                params.annotations = osrm.TableAnnotationsType("distance")
+
+    # -- snapping -------------------------------------------------------------
+
+    def _snap_all(self, coords: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+        """Nearest-snapped coordinates for every input, cached per raw
+        coordinate. Unsnappable-beyond-radius inputs keep their raw value
+        (OSRM still snaps internally as best effort) and are flagged once."""
+        import osrm
+
+        client = self._get_client()
+        out: List[Tuple[float, float]] = []
+        with self._snap_lock:
+            for lat, lon in coords:
+                key = (round(lat, 6), round(lon, 6))
+                if key in self._snapped:
+                    out.append(self._snapped[key] or (lat, lon))
+                    continue
+
+                snapped = None
+                try:
+                    params = osrm.NearestParameters(
+                        coordinates=self._wrap_coords([(lon, lat)]),
+                        radiuses=[self._snap_radius_m])
+                    with self._call_lock:
+                        res = client.Nearest(params)
+                    waypoints = res["waypoints"] if "waypoints" in res else None
+                    if waypoints:
+                        wp = waypoints[0]
+                        loc = wp["location"]        # [lon, lat]
+                        dist_m = wp["distance"]     # meters input -> snapped
+                        snapped = (float(loc[1]), float(loc[0]))
+                        if dist_m is not None and float(dist_m) > self._snap_radius_m:
+                            with self._stats_lock:
+                                self.stats["snap_flags"] += 1
+                            logger.warning(
+                                f"🛣️ OSRM snap beyond radius: ({lat:.6f}, {lon:.6f}) "
+                                f"-> {float(dist_m):.0f} m away (bad pin?) - raw "
+                                "coordinate kept")
+                except Exception as e:
+                    logger.warning(f"🛣️ OSRM nearest-snap failed for "
+                                   f"({lat:.6f}, {lon:.6f}): {e}")
+                    snapped = None
+
+                if snapped is None:
+                    with self._stats_lock:
+                        self.stats["snap_flags"] += 1
+
+                self._snapped[key] = snapped
+                out.append(snapped or (lat, lon))
+        return out
+
+    # -- matrix -----------------------------------------------------------------
+
+    def _matrix_km(self, coords: List[Tuple[float, float]]) -> List[List[Optional[float]]]:
+        import osrm
+
+        n = len(coords)
+        if n > self._max_table_locations:
+            raise ValueError(f"OSRM table of {n}x{n} exceeds "
+                             f"max_table_locations={self._max_table_locations}")
+
+        client = self._get_client()
+        snapped = self._snap_all(coords)
+
+        params = osrm.TableParameters(
+            coordinates=self._wrap_coords([(lon, lat) for (lat, lon) in snapped]),
+            radiuses=[self._snap_radius_m] * n)
+        self._set_annotations(params)
+        with self._call_lock:
+            res = client.Table(params)
+        if "distances" not in res:
+            raise RuntimeError(f"OSRM table response has no distances "
+                               f"(code={'ok' if 'code' not in res else res['code']})")
+
+        with self._stats_lock:
+            self.stats["table_calls"] += 1
+
+        table = res["distances"]                    # meters, None where unroutable
+        km: List[List[Optional[float]]] = []
+        flagged = 0
+        for i in range(n):
+            row = table[i]
+            out_row: List[Optional[float]] = []
+            for j in range(n):
+                cell = row[j] if j < len(row) else None
+                if cell is None:
+                    out_row.append(None)            # chain fills haversine
+                    continue
+                road = float(cell) / 1000.0
+                straight = haversine_km(*coords[i], *coords[j])
+                if straight > 0 and road / straight > self._ratio_warn_threshold:
+                    flagged += 1
+                out_row.append(road)
+            km.append(out_row)
+        if flagged:
+            with self._stats_lock:
+                self.stats["ratio_flags"] += flagged
+            logger.warning(f"🛣️ OSRM matrix: {flagged} cell(s) exceed the "
+                           f"road/straight ratio sanity bound "
+                           f"({self._ratio_warn_threshold:.1f}x) - check those pins")
+        return km
+
+    # OSRM road/straight ratios above this are counted as suspicious (the
+    # chain's validate_road_distance still gates cells at the config max).
+    _ratio_warn_threshold = 3.0
+
+    def _point_distance_km(self, lat1: float, lon1: float,
+                           lat2: float, lon2: float) -> Optional[float]:
+        """Single pair via a 2x2 table (in-process: microseconds)."""
+        matrix = self._matrix_km([(lat1, lon1), (lat2, lon2)])
+        return matrix[0][1]

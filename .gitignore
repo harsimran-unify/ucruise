@@ -13,3 +13,8 @@ localTesting/
 
 # runtime cache (moves with its package under the assignment feature)
 app/features/assignment/helpers/routing/cache/
+
+# OSRM dataset (built off-server by app/features/assignment/dataset_builder,
+# deployed as a folder) + the builder's download workspace
+osrm-data/
+app/features/assignment/dataset_builder/work/
