@@ -3,12 +3,15 @@ OSRM engine — in-process road distances via osrm-bindings (decided
 2026-12-10). Fills the engine slot that held only haversine since the
 Google matrix engine was removed.
 
-The osrm-bindings package (>= 26.10.0, Linux/macOS wheels; optional
-dependency group "osrm" in pyproject.toml) loads a preprocessed .osrm
-dataset INSIDE this process — no HTTP server, no Docker. The dataset is
-built off-server by app/features/assignment/dataset_builder/build_dataset.py
-(Geofabrik extract -> osmium carve -> python -m osrm extract/partition/
-customize) and deployed as the folder named by routing.osrm.dataset_path.
+The osrm-bindings package (>= 26.10.0, Linux/macOS wheels; a main
+dependency since 2026-12-10 — Windows gets the pinned dev wheel that
+bundles the CLI tools) loads a preprocessed .osrm dataset INSIDE this
+process — no HTTP server, no Docker. The dataset is built by
+app/features/assignment/dataset_builder/build_dataset.py (Geofabrik
+extract -> pyosmium carve -> python -m osrm extract/partition/customize)
+and deployed as the folder named by routing.osrm.dataset_path. Datasets
+are PLATFORM-LOCKED (tar.hpp stamps the build OS): build on the same
+platform that serves them — prod builds on the server.
 
 Behavior:
   - matrix: one Table call (annotations=distance, meters) -> km matrix.

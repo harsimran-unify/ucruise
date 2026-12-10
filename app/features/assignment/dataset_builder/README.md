@@ -28,6 +28,12 @@ uv sync                        # Windows: pinned dev wheel with bundled tools
 (WSL: plain `uv sync` gets the stable Linux wheel — only needed for the
 `--carve` tight-bbox path.)
 
+**Datasets are platform-locked** — OSRM's storage stamps the build OS and
+refuses to load files built elsewhere (Windows-built files fail on Linux
+with `tar.hpp` "File is incompatible"). Build on the same platform that
+will serve: the prod server builds its own dataset (see
+docs/osrm-setup.md → Deploying to prod).
+
 ## Build (manual trigger — monthly-ish, whenever you want fresher roads)
 
 ```powershell

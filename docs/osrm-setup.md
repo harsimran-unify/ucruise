@@ -53,12 +53,20 @@ Alternatives (`--pbf`/`--pbf-url` for a BBBike tighter extract,
 
 ## Deploying to prod
 
+**OSRM datasets are platform-locked** (the tar storage stamps the build OS;
+the loader refuses cross-platform files — tar.hpp). A dataset built on
+Windows cannot load on Linux and vice versa. Build ON the server:
+
 1. Pull code and `uv sync` on the server (osrm-bindings is a main
    dependency — no extra needed).
-2. Copy `osrm-data/` to the server at the same project-root-relative path.
+2. Build there: `uv run python app/features/assignment/dataset_builder/
+   build_dataset.py` — ~10–20 min, ~2 GB disk in `work/`, ~4 GB RAM peak.
+   Same carve and pipeline as the dev build; the Linux wheel bundles the
+   CLI tools and pyosmium runs natively.
 3. Set `routing.osrm.enabled: true` in the server's `app/core/config.json`.
 4. Restart the service (the engine probe runs at startup; the dataset
-   itself is loaded at the first assignment).
+   itself is loaded at the first assignment — a failed load is logged once
+   with traceback and the engine stays off until restart).
 
 Resource expectations: dataset ~0.3–1 GB on disk; **~0.3–1.5 GB RAM inside
 the uvicorn process** (measured after the first build — size the extract
@@ -79,6 +87,19 @@ error) degrades to haversine per-cell — the system keeps working, and
 `metadata.distance_source: "haversine"` makes the degradation visible in
 every saved run. Snap failures beyond 200 m and road/straight ratio
 outliers are logged and counted in engine stats.
+
+A dataset that fails to LOAD (bindings raise at construction — incomplete
+copy, wrong algorithm flavor, or **built on another platform**: Windows-
+built files fail on Linux with tar.hpp "File is incompatible...") is
+different: the engine attempts the load exactly ONCE per process, logs
+the real exception with traceback (`🛣️ OSRM dataset failed to load —
+engine OFF...`), then stays
+off for the process lifetime — haversine serves everything and
+`distance_source` reports `haversine` immediately (no 30 s probe-staleness
+window, no per-call retries — the 2026-12-10 prod incident where a failed
+load spammed "loading dataset" per ordering pair and silently served
+haversine under an `osrm` label is closed). Fix the cause and restart;
+the first assignment after restart retries the load once.
 
 ## Licensing
 
