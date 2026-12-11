@@ -49,6 +49,31 @@ from .engine import RoutingEngine, haversine_km
 logger = logging.getLogger(__name__)
 
 
+def _decode_polyline5(encoded: str) -> List[Tuple[float, float]]:
+    """Google/OSRM encoded-polyline (precision 5) -> [(lat, lon), ...].
+    Stdlib only; used when the bindings return the default polyline
+    geometry instead of geojson."""
+    coords: List[Tuple[float, float]] = []
+    index = lat = lng = 0
+    while index < len(encoded):
+        for acc in ("lat", "lng"):
+            result = shift = 0
+            while True:
+                b = ord(encoded[index]) - 63
+                index += 1
+                result |= (b & 0x1F) << shift
+                shift += 5
+                if b < 0x20:
+                    break
+            delta = ~(result >> 1) if (result & 1) else (result >> 1)
+            if acc == "lat":
+                lat += delta
+            else:
+                lng += delta
+        coords.append((lat / 1e5, lng / 1e5))
+    return coords
+
+
 class OsrmEngine(RoutingEngine):
     """RoutingEngine over an in-process OSRM dataset (osrm-bindings)."""
 
@@ -155,13 +180,13 @@ class OsrmEngine(RoutingEngine):
         return [tuple(p) for p in lonlat_list]
 
     @staticmethod
-    def _set_annotations(params) -> None:
+    def _set_annotations(params, annotation: str = "distance") -> None:
         import osrm
         try:
-            params.annotations = "distance"          # 26.10 wheels: plain string
+            params.annotations = annotation          # 26.10 wheels: plain string
         except Exception:
             if hasattr(osrm, "TableAnnotationsType"):
-                params.annotations = osrm.TableAnnotationsType("distance")
+                params.annotations = osrm.TableAnnotationsType(annotation)
 
     # -- snapping -------------------------------------------------------------
 
@@ -273,3 +298,84 @@ class OsrmEngine(RoutingEngine):
         """Single pair via a 2x2 table (in-process: microseconds)."""
         matrix = self._matrix_km([(lat1, lon1), (lat2, lon2)])
         return matrix[0][1]
+
+    # -- travel time (minutes) -------------------------------------------------
+
+    def _matrix_min(self, coords: List[Tuple[float, float]]) -> List[List[Optional[float]]]:
+        """NxN travel-time matrix in MINUTES via one Table call
+        (annotations=duration, seconds -> minutes). Same snapping and
+        degradation rules as _matrix_km: unroutable cells stay None."""
+        import osrm
+
+        n = len(coords)
+        if n > self._max_table_locations:
+            raise ValueError(f"OSRM table of {n}x{n} exceeds "
+                             f"max_table_locations={self._max_table_locations}")
+
+        client = self._get_client()
+        snapped = self._snap_all(coords)
+
+        params = osrm.TableParameters(
+            coordinates=self._wrap_coords([(lon, lat) for (lat, lon) in snapped]),
+            radiuses=[self._snap_radius_m] * n)
+        self._set_annotations(params, "duration")
+        with self._call_lock:
+            res = client.Table(params)
+        if "durations" not in res:
+            raise RuntimeError(f"OSRM table response has no durations "
+                               f"(code={'ok' if 'code' not in res else res['code']})")
+
+        with self._stats_lock:
+            self.stats["table_calls"] += 1
+
+        table = res["durations"]                    # seconds, None where unroutable
+        return [[None if (cell := row[j] if j < len(row) else None) is None
+                 else float(cell) / 60.0
+                 for j in range(n)] for row in table]
+
+    def _point_duration_min(self, lat1: float, lon1: float,
+                            lat2: float, lon2: float) -> Optional[float]:
+        """Single pair via a 2x2 duration table."""
+        matrix = self._matrix_min([(lat1, lon1), (lat2, lon2)])
+        return matrix[0][1]
+
+    # -- the actual road path (Route service) -----------------------------------
+
+    def _route_path(self, latlons: List[Tuple[float, float]]):
+        """The road path the cab will actually drive for an ordered stop list:
+        returns ([(lat, lon), ...], km, minutes) or None on failure. This is
+        the polyline of real roads — for the dashboard and corridor analysis —
+        not straight segments between stops."""
+        import osrm
+
+        if len(latlons) < 2:
+            return None
+        client = self._get_client()
+        snapped = self._snap_all(latlons)
+
+        params = osrm.RouteParameters(
+            coordinates=self._wrap_coords([(lon, lat) for (lat, lon) in snapped]),
+            radiuses=[self._snap_radius_m] * len(snapped))
+        try:
+            params.geometries = "geojson"
+        except Exception:
+            pass  # older wheels keep the default (encoded polyline)
+        with self._call_lock:
+            res = client.Route(params)
+        routes = res.get("routes") if isinstance(res, dict) else None
+        if not routes:
+            raise RuntimeError("OSRM route response has no routes")
+
+        with self._stats_lock:
+            self.stats["table_calls"] += 1
+
+        r = routes[0]
+        geom = r.get("geometry")
+        if isinstance(geom, dict) and geom.get("coordinates"):
+            path = [(float(c[1]), float(c[0])) for c in geom["coordinates"]]
+        elif isinstance(geom, str) and geom:
+            path = _decode_polyline5(geom)
+        else:
+            path = [(lat, lon) for lat, lon in snapped]
+        return path, float(r.get("distance") or 0) / 1000.0, \
+            float(r.get("duration") or 0) / 60.0

@@ -102,10 +102,6 @@ def _order_pickups(routes: List[Dict[str, Any]],
         ok = sum(1 for r in ordered if r.get("ordering_source") == "solver_tsp")
         logger.info(f"Solver TSP ordering: {ok} routes ordered, "
                     f"{len(ordered) - ok} kept in solver-assigned order")
-        try:
-            optimizer.save_cache()
-        except Exception as cache_error:
-            logger.warning(f"Could not save routing distance cache: {cache_error}")
         return ordered
     except Exception as order_error:
         logger.warning(f"Ordering step skipped ({order_error}); "

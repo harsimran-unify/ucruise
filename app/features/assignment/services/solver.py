@@ -126,13 +126,29 @@ def _driver_records(data: Dict[str, Any]) -> List[Dict[str, Any]]:
     return drivers
 
 
+def _solve_stop(runtime_seconds: float, stop_cfg: Optional[Dict[str, Any]]):
+    """PyVRP stop criterion. Default stays the wall-clock MaxRuntime; when
+    the solver config sets "stop": {"kind": "no_improvement", ...} the solve
+    ends after that many non-improving iterations (seed-reproducible across
+    machines — a pure time stop finds different solutions on different
+    hardware), with a generous MaxRuntime backstop."""
+    from pyvrp.stop import MaxRuntime, MultipleCriteria, NoImprovement
+    if stop_cfg and stop_cfg.get("kind") == "no_improvement":
+        return MultipleCriteria([
+            NoImprovement(int(stop_cfg.get("max_iterations", 300))),
+            MaxRuntime(float(stop_cfg.get("max_runtime_seconds", runtime_seconds))),
+        ])
+    return MaxRuntime(runtime_seconds)
+
+
 def solve_instance(users: List[Dict[str, Any]],
                    drivers: List[Dict[str, Any]],
                    office: Tuple[float, float],
                    profile: Dict[str, Any],
                    runtime_seconds: float,
                    seed: int,
-                   km_matrix: Optional[List[List[float]]] = None
+                   km_matrix: Optional[List[List[float]]] = None,
+                   stop_cfg: Optional[Dict[str, Any]] = None
                    ) -> Tuple[List[List[int]], List[int]]:
     """Global solve. Returns (routes_as_client_index_lists, dropped_client_idxs).
 
@@ -142,15 +158,22 @@ def solve_instance(users: List[Dict[str, Any]],
     Assignment policy (per-profile "required" flag, decided 2026-12-10):
     required profiles keep the assign-all rule — when the fleet can
     physically seat every user, all clients are REQUIRED and nobody is
-    dropped. Optional profiles treat users as OPTIONAL clients with
-    prize = drop penalty: a user whose pickup costs more than the prize
-    stays unassigned (road_aware spec — smooth routes over
-    coverage). When capacity is genuinely insufficient every profile goes
-    optional, so the solver drops the least-attractive (farthest) users
-    instead of failing on an infeasible instance.
+    dropped. Optional profiles treat users as OPTIONAL clients: a user
+    whose pickup costs more than their prize stays unassigned (road_aware
+    spec — smooth routes over coverage). When capacity is genuinely
+    insufficient every profile goes optional, so the solver drops the
+    least-attractive (farthest) users instead of failing on an infeasible
+    instance.
+
+    Scaled zigzag guard (decided 2026-12-11): a profile carrying
+    "zigzag_base_km" (+ optional "zigzag_ratio") gives each client an
+    INDIVIDUAL prize — base + ratio × their own road distance to the
+    office — instead of one flat number for everyone. Near users tolerate
+    only small detours (their routes stay tight chains or they are dropped
+    to the rescue pass for a solo direct cab); far users keep a realistic
+    tolerance. Profiles without the keys keep the flat drop_penalty_km.
     """
     from pyvrp import Model
-    from pyvrp.stop import MaxRuntime
 
     n_users = len(users)
     if not users or not drivers:
@@ -172,6 +195,10 @@ def solve_instance(users: List[Dict[str, Any]],
                                             config.SOLVER_PROFILE_DEFAULT["drop_penalty_km"]) * 1000))
     fixed_cost_m = int(round(profile.get("vehicle_fixed_cost_km",
                                          config.SOLVER_PROFILE_DEFAULT["vehicle_fixed_cost_km"]) * 1000))
+    zig_base = profile.get("zigzag_base_km",
+                           config.SOLVER_PROFILE_DEFAULT.get("zigzag_base_km"))
+    zig_ratio = float(profile.get("zigzag_ratio",
+                                  config.SOLVER_PROFILE_DEFAULT.get("zigzag_ratio") or 0.0))
 
     # Distance matrix over users + drivers + office, via the RoutingChain
     # (cached haversine now; road distances when an engine is enabled).
@@ -186,6 +213,20 @@ def solve_instance(users: List[Dict[str, Any]],
                for j, km in enumerate(row)] for i, row in enumerate(km_matrix)]
     office_idx = n_users + len(drivers)
 
+    # Per-client prizes (scaled zigzag guard) — computed from the same
+    # matrix the solve consumes, so each user's tolerance is their own
+    # base + ratio × road-direct.
+    prizes_m: List[int] = []
+    if zig_base is not None:
+        for i in range(n_users):
+            direct_km = float(km_matrix[i][office_idx] or 0.0)
+            prizes_m.append(max(1, int(round(
+                (float(zig_base) + zig_ratio * direct_km) * 1000))))
+        logger.info(f"🧩 Scaled zigzag guard: prize = {float(zig_base):.0f} km "
+                    f"+ {zig_ratio:.1f} × road-direct (per user)")
+    else:
+        prizes_m = [drop_penalty_m] * n_users
+
     mod = Model()
     locs = [mod.add_location(lon, lat) for lat, lon in coords]  # x=lon, y=lat
 
@@ -197,7 +238,7 @@ def solve_instance(users: List[Dict[str, Any]],
     for i, u in enumerate(users):
         clients.append(mod.add_client(
             location=locs[i], delivery=1, required=assign_all,
-            prize=drop_penalty_m, name=f"u_{u['user_id']}"))
+            prize=prizes_m[i], name=f"u_{u['user_id']}"))
     if assign_all:
         logger.info(f"🧩 Fleet capacity {total_seats} >= {n_users} users: "
                     "assigning everyone (no drops)")
@@ -219,7 +260,8 @@ def solve_instance(users: List[Dict[str, Any]],
             else:
                 mod.add_edge(a, b, distance=matrix[i][j])
 
-    res = mod.solve(stop=MaxRuntime(runtime_seconds), seed=seed, display=False)
+    res = mod.solve(stop=_solve_stop(runtime_seconds, stop_cfg),
+                    seed=seed, display=False)
 
     routes: List[List[int]] = [[] for _ in drivers]
     visited = set()
@@ -233,29 +275,73 @@ def solve_instance(users: List[Dict[str, Any]],
     return routes, dropped
 
 
+def _audit_routes(routes_by_driver: List[List[int]],
+                  n_users: int, n_drivers: int,
+                  km_matrix: List[List[float]],
+                  tol_base: float, tol_ratio: float,
+                  users: List[Dict[str, Any]],
+                  drivers: List[Dict[str, Any]]) -> List[int]:
+    """Detour audit (decided 2026-12-11): for every user in a multi-user
+    route, the marginal detour — the km their stop adds to the tour
+    (telescoping decomposition of route length) — versus the scaled
+    tolerance base + ratio × their road-direct to the office. Users above
+    tolerance are removed from their route and returned; a route emptied
+    entirely stays empty (its driver becomes idle for the rescue pass).
+    Solo routes are skipped: a direct cab has no zigzag by construction."""
+    office_idx = n_users + n_drivers
+    yanked: List[int] = []
+    for d, stops in enumerate(routes_by_driver):
+        if len(stops) < 2:
+            continue
+        seq = [n_users + d] + stops + [office_idx]
+        removed: List[int] = []
+        for k, u in enumerate(stops):
+            prev, nxt = seq[k], seq[k + 2]
+            marginal = (km_matrix[prev][u] + km_matrix[u][nxt]
+                        - km_matrix[prev][nxt])
+            tol = tol_base + tol_ratio * float(km_matrix[u][office_idx] or 0.0)
+            if marginal > tol:
+                removed.append(u)
+                logger.info(
+                    f"🛣️ Detour audit: user {users[u]['user_id']} yanked "
+                    f"from {drivers[d]['driver_id']} (marginal detour "
+                    f"{marginal:.1f} km > tolerance {tol:.1f} km)")
+        if removed:
+            routes_by_driver[d] = [s for s in stops if s not in removed]
+            yanked.extend(removed)
+    return yanked
+
+
 def solve_with_rescue(users: List[Dict[str, Any]],
                       drivers: List[Dict[str, Any]],
                       office: Tuple[float, float],
                       profile: Dict[str, Any],
                       runtime_seconds: float,
                       seed: int,
-                      km_matrix: Optional[List[List[float]]] = None
-                      ) -> Tuple[List[List[int]], List[int], Dict[str, int]]:
-    """Pass-1 solve + optional rescue pass (decided 2026-12-10).
+                      km_matrix: Optional[List[List[float]]] = None,
+                      stop_cfg: Optional[Dict[str, Any]] = None
+                      ) -> Tuple[List[List[int]], List[int], Dict[str, Any]]:
+    """Pass-1 solve + detour audit + rescue pass (decided 2026-12-10/11).
 
-    Pass 1 is the plain solve_instance (profile knobs: zigzag guard via the
-    drop penalty, consolidation via the fixed cost). Profiles with
-    "rescue_dropped": true then run a SECOND solve for the users pass 1
-    dropped: idle cabs only, clients required, zero fixed cost, huge prize —
-    every rescued user gets a DIRECT route (cab home -> pickups -> office);
-    the solver pairs nearby dropped users onto one cab only when that is
-    the cheaper direct option. Users stay unassigned only when no idle cab
-    can seat them (capacity exhausted) or the optional "max_rescue_km"
-    profile cap trips.
+    Pass 1 is the plain solve_instance (zigzag guard via per-client prizes,
+    consolidation via the fixed cost). Profiles with "rescue_dropped": true
+    then run the DETOUR AUDIT (decided 2026-12-11): for every user still in
+    a multi-user route, their marginal detour — the km their stop adds to
+    the tour — is compared against the same scaled tolerance the prize used
+    (base + ratio × road-direct). Users above tolerance are YANKED from the
+    route into the rescue pool: zigzag (route shape) and coverage (assigned
+    vs not) are separate decisions, and a user whose shared route wanders
+    gets their own DIRECT cab instead of staying in a detour. The rescue
+    solve then gives the dropped/yanked pool direct routes on idle cabs —
+    nearby dropped users share only when that is the cheaper direct option.
+    Users stay unassigned only when no idle cab can seat them (capacity
+    exhausted) or the optional "max_rescue_km" profile cap trips. The audit
+    needs the scaled keys ("zigzag_base_km"); flat-prize profiles skip it.
 
     Returns (routes_by_driver, dropped, rescue_stats) — same route format
     as solve_instance, plus stats for metadata:
-      {"re_routed": n, "still_unassigned": n, "cabs_used": n}
+      {"re_routed", "still_unassigned", "cabs_used", "yanked",
+       "route_detours": [{"driver_id", "route_km", "detour_km"}, ...]}
     """
     n_users, n_drivers = len(users), len(drivers)
     if km_matrix is None:
@@ -266,20 +352,50 @@ def solve_with_rescue(users: List[Dict[str, Any]],
 
     routes_by_driver, dropped = solve_instance(
         users, drivers, office, profile, runtime_seconds, seed,
-        km_matrix=km_matrix)
+        km_matrix=km_matrix, stop_cfg=stop_cfg)
 
-    stats = {"re_routed": 0, "still_unassigned": len(dropped), "cabs_used": 0}
-    if not dropped or not profile.get(
+    stats: Dict[str, Any] = {"re_routed": 0, "still_unassigned": len(dropped),
+                             "cabs_used": 0, "yanked": 0}
+    if not profile.get(
             "rescue_dropped", config.SOLVER_PROFILE_DEFAULT["rescue_dropped"]):
+        stats["still_unassigned"] = len(dropped)
+        _stamp_route_detours(routes_by_driver, drivers, n_users, n_drivers,
+                             km_matrix, stats)
         return routes_by_driver, dropped, stats
 
-    dropped_idxs = sorted(dropped)
+    office_idx = n_users + n_drivers
+    zig_base = profile.get("zigzag_base_km",
+                           config.SOLVER_PROFILE_DEFAULT.get("zigzag_base_km"))
+    zig_ratio = float(profile.get("zigzag_ratio",
+                                  config.SOLVER_PROFILE_DEFAULT.get("zigzag_ratio") or 0.0))
+
+    # -- detour audit: yank zigzaggy users out of shared routes --------------
+    yanked: List[int] = []
+    if zig_base is not None:
+        yanked = _audit_routes(routes_by_driver, n_users, n_drivers,
+                               km_matrix, float(zig_base), zig_ratio,
+                               users, drivers)
+        if yanked:
+            logger.info(f"🛣️ Detour audit: {len(yanked)} user(s) yanked to "
+                        "the rescue pool for direct cabs")
+        stats["yanked"] = len(yanked)
+
+    all_dropped = sorted(set(dropped) | set(yanked))
+    stats["still_unassigned"] = len(all_dropped)
+    if not all_dropped:
+        _stamp_route_detours(routes_by_driver, drivers, n_users, n_drivers,
+                             km_matrix, stats)
+        return routes_by_driver, all_dropped, stats
+
+    dropped_idxs = sorted(all_dropped)
     used = {d for d, stops in enumerate(routes_by_driver) if stops}
     idle = [d for d in range(n_drivers) if d not in used]
     if not idle:
         logger.info(f"🛟 Rescue pass skipped: {len(dropped_idxs)} user(s) "
                     "dropped but no idle cab remains")
-        return routes_by_driver, dropped, stats
+        _stamp_route_detours(routes_by_driver, drivers, n_users, n_drivers,
+                             km_matrix, stats)
+        return routes_by_driver, dropped_idxs, stats
 
     logger.info(f"🛟 Rescue pass: {len(dropped_idxs)} dropped user(s), "
                 f"{len(idle)} idle cab(s) — direct routes")
@@ -325,10 +441,71 @@ def solve_with_rescue(users: List[Dict[str, Any]],
 
     final_dropped = sorted(still_dropped)
     stats["still_unassigned"] = len(final_dropped)
+    _stamp_route_detours(routes_by_driver, drivers, n_users, n_drivers,
+                         km_matrix, stats)
     logger.info(f"🛟 Rescue done: {stats['re_routed']} user(s) on direct "
                 f"routes ({stats['cabs_used']} cab(s)), "
                 f"{len(final_dropped)} still unassigned")
     return routes_by_driver, final_dropped, stats
+
+
+def _stamp_route_detours(routes_by_driver: List[List[int]],
+                         drivers: List[Dict[str, Any]],
+                         n_users: int, n_drivers: int,
+                         km_matrix: List[List[float]],
+                         stats: Dict[str, Any]) -> None:
+    """Per-route road-detour score for metadata: route length minus the
+    straight home->office drive. Telescoping equals the sum of every
+    member's marginal detour, so this is 'how many km the pickups added to
+    this cab's commute' — the number behind 'is this road efficient?'."""
+    if n_drivers == 0:
+        return
+    office_idx = n_users + n_drivers
+    detours = []
+    for d, stops in enumerate(routes_by_driver):
+        if not stops:
+            continue
+        seq = [n_users + d] + stops + [office_idx]
+        route_km = sum(km_matrix[a][b] for a, b in zip(seq, seq[1:]))
+        detours.append({
+            "driver_id": drivers[d]["driver_id"],
+            "route_km": round(route_km, 1),
+            "detour_km": round(route_km - float(km_matrix[n_users + d][office_idx] or 0.0), 1),
+        })
+    if detours:
+        stats["route_detours"] = detours
+
+
+def _prefilter_drivers(drivers: List[Dict[str, Any]],
+                       office: Tuple[float, float],
+                       max_office_km: float) -> Tuple[List[Dict[str, Any]], int]:
+    """Driver-pool pre-filter (decided 2026-12-11, dormant for small fleets):
+    one cheap Table call (drivers + office) answers every driver's road
+    distance to the office; drivers beyond max_office_km are excluded BEFORE
+    the big N×N matrix is built. For a 2000-driver company this keeps the
+    matrix inside max_table_locations and the solve tractable; below the
+    fleet-size trigger this never runs. Pruned drivers are log-only — they
+    were never candidates, so they do not appear as unassigned."""
+    if not drivers:
+        return drivers, 0
+    chain = get_routing_chain()
+    coords = [office] + [(d["latitude"], d["longitude"]) for d in drivers]
+    km = chain.matrix_km(coords)
+    kept: List[Dict[str, Any]] = []
+    pruned = 0
+    for j, d in enumerate(drivers, start=1):
+        to_office = max(float(km[0][j] or 0.0), float(km[j][0] or 0.0))
+        if to_office > max_office_km:
+            pruned += 1
+            logger.info(f"🪶 Pre-filter: driver {d['driver_id']} excluded "
+                        f"({to_office:.0f} km road from office > "
+                        f"{max_office_km:.0f} km cap)")
+        else:
+            kept.append(d)
+    if pruned:
+        logger.info(f"🪶 Pre-filter: {pruned} driver(s) pruned, "
+                    f"{len(kept)} kept for the solve")
+    return kept, pruned
 
 
 def run_solver_assignment(source_id: str,
@@ -359,10 +536,24 @@ def run_solver_assignment(source_id: str,
     if not users or not drivers:
         raise ValueError(f"Empty instance: {len(users)} users, {len(drivers)} drivers")
 
+    # Driver-pool pre-filter (dormant below the fleet-size trigger).
+    prefilter_meta = None
+    pre_cfg = cfg.get("prefilter") or {}
+    if len(drivers) >= int(pre_cfg.get("min_fleet_size", 10**9)):
+        drivers, pruned = _prefilter_drivers(
+            drivers, office, float(pre_cfg.get("max_driver_office_km", 80.0)))
+        prefilter_meta = {"pruned": pruned, "kept": len(drivers),
+                          "min_fleet_size": int(pre_cfg.get("min_fleet_size", 10**9)),
+                          "max_office_km": float(pre_cfg.get("max_driver_office_km", 80.0))}
+        if not drivers:
+            raise ValueError("Pre-filter excluded every driver "
+                             "(max_driver_office_km too tight?)")
+
     t0 = time.time()
     routes_by_driver, dropped, rescue_stats = solve_with_rescue(
         users, drivers, office, profile,
-        float(cfg.get("runtime_seconds", 3.0)), int(cfg.get("seed", 1)))
+        float(cfg.get("runtime_seconds", 3.0)), int(cfg.get("seed", 1)),
+        stop_cfg=cfg.get("stop"))
     solve_seconds = time.time() - t0
     logger.info(f"🧩 PyVRP solved in {solve_seconds:.2f}s: "
                 f"{len(users) - len(dropped)} assigned, {len(dropped)} dropped")
@@ -408,7 +599,11 @@ def run_solver_assignment(source_id: str,
         "solve_seconds": round(solve_seconds, 3),
         "distance_source": get_routing_chain().best_engine_name(),
         "rescue": rescue_stats,
+        "snap_flags": sum(int(e.get("snap_flags") or 0)
+                          for e in get_routing_chain().get_stats()),
     }
+    if prefilter_meta is not None:
+        metadata["prefilter"] = prefilter_meta
     return {
         "mode": label,
         "routes": routes,

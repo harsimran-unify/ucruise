@@ -51,6 +51,8 @@ SOLVER_DEFAULTS = {
     "drop_penalty_km": 40.0,
     "vehicle_fixed_cost_km": 6.0,
     "profiles": {},
+    "stop": None,        # {"kind": "no_improvement", ...} -> reproducible solves
+    "prefilter": None,   # {"min_fleet_size", "max_driver_office_km"} -> dormant pre-filter
 }
 # Per-profile knobs. "required" is the assignment-policy flag (decided
 # 2026-12-10): required profiles assign everyone when the fleet can seat
@@ -59,8 +61,14 @@ SOLVER_DEFAULTS = {
 # "rescue_dropped" (decided 2026-12-10) runs the rescue pass: users the
 # zigzag guard dropped get DIRECT routes on idle cabs — unassigned only
 # when cabs run out. Optional "max_rescue_km" caps a rescue route's km.
+# "zigzag_base_km" (+ "zigzag_ratio", decided 2026-12-11) turns the flat
+# drop penalty into a per-user prize: base + ratio × the user's own road
+# distance to the office — near users tolerate only small detours, far
+# users keep a realistic tolerance. Profiles without the key keep the flat
+# penalty; the audit + rescue yank uses the same tolerance.
 SOLVER_PROFILE_DEFAULT = {"drop_penalty_km": 40.0, "vehicle_fixed_cost_km": 6.0,
-                          "required": True, "rescue_dropped": False}
+                          "required": True, "rescue_dropped": False,
+                          "zigzag_base_km": None, "zigzag_ratio": 0.0}
 
 
 def ensure_env_loaded() -> None:

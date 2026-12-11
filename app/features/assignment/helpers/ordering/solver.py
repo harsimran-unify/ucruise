@@ -113,32 +113,51 @@ class SolverPickupOptimizer:
         from app.features.assignment.helpers.routing.engine import haversine_km
         return haversine_km(a[0], a[1], b[0], b[1])
 
+    def _duration_min(self, a: Tuple[float, float], b: Tuple[float, float]) -> float:
+        """Travel minutes over the routing chain — road-true durations when
+        the OSRM engine is up, constant-speed straight-line estimates
+        otherwise (decided 2026-12-11: the ordering TSP optimizes TIME, what
+        riders actually feel, not km)."""
+        if self.chain is not None:
+            return self.chain.point_duration_min(a[0], a[1], b[0], b[1])
+        from app.features.assignment.helpers.routing.engine import (
+            haversine_km, km_to_minutes)
+        return km_to_minutes(haversine_km(a[0], a[1], b[0], b[1]))
+
     def optimize_pickup_sequence(self, driver_pos: Tuple[float, float],
                                  users: List[Dict[str, Any]],
                                  office_pos: Tuple[float, float]):
         """Reorder users for one route.
 
         Returns (ordered_users, info_dict). Users keep all fields;
-        pickup_order is set 1..n and route_distance_km reflects the chain
-        cost of driver -> stops -> office.
-        """
+        pickup_order is set 1..n; route_duration_min is the REAL chain
+        travel time of driver -> stops -> office and route_distance_km the
+        matching road km. The TSP cost is travel minutes."""
         n = len(users)
         if n <= 1:
             if n == 1:
                 users[0]["pickup_order"] = 1
-            return users, {"ordering_source": "solver_single",
-                           "route_distance_km": None}
+                user_pos = (float(users[0]["latitude"]), float(users[0]["longitude"]))
+                km = (self._distance_km(driver_pos, user_pos)
+                      + self._distance_km(user_pos, office_pos))
+                mins = (self._duration_min(driver_pos, user_pos)
+                        + self._duration_min(user_pos, office_pos))
+                return users, {"ordering_source": "solver_single",
+                               "route_distance_km": round(km, 3),
+                               "route_duration_min": round(mins, 1)}
 
-        # cost matrix over [start] + n stops + [end]
+        # TSP cost matrix (minutes) over [start] + n stops + [end]
         nodes = [tuple(driver_pos)] + [
             (float(u["latitude"]), float(u["longitude"])) for u in users
         ] + [tuple(office_pos)]
         size = len(nodes)
         costs = [[0.0] * size for _ in range(size)]
+        km_costs = [[0.0] * size for _ in range(size)]
         for i in range(size):
             for j in range(size):
                 if i != j:
-                    costs[i][j] = self._distance_km(nodes[i], nodes[j])
+                    costs[i][j] = self._duration_min(nodes[i], nodes[j])
+                    km_costs[i][j] = self._distance_km(nodes[i], nodes[j])
 
         order, total = _tsp_order(costs)
 
@@ -147,12 +166,21 @@ class SolverPickupOptimizer:
             user = users[user_idx].copy()
             user["pickup_order"] = rank
             ordered.append(user)
+
+        def _km_tour(seq):
+            t = km_costs[0][seq[0] + 1]
+            for a, b in zip(seq, seq[1:]):
+                t += km_costs[a + 1][b + 1]
+            return t + km_costs[seq[-1] + 1][n + 1]
+
         info = {
             "ordering_source": "solver_tsp",
-            "route_distance_km": round(total, 3),
-            "route_duration_min": round(total / 0.5 * 60, 1),  # ~30 km/h
+            "route_distance_km": round(_km_tour(order), 3),
+            "route_duration_min": round(total, 1),
             "sequence_km_saved_vs_input": round(
-                _tour_cost(costs, list(range(n))) - total, 3),
+                _km_tour(list(range(n))) - _km_tour(order), 3),
+            "sequence_min_saved_vs_input": round(
+                _tour_cost(costs, list(range(n))) - total, 1),
         }
         return ordered, info
 

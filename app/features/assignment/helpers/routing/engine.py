@@ -41,6 +41,15 @@ def validate_road_distance(road_km: float, straight_km: float,
     return road_km
 
 
+# Travel-time fallback speed when no road engine can answer: the same
+# ~30 km/h tricity-average assumption the ordering layer always used.
+AVG_FALLBACK_KMH = 30.0
+
+
+def km_to_minutes(km: float) -> float:
+    return km / AVG_FALLBACK_KMH * 60.0
+
+
 class RoutingEngine:
     """Base class for road-distance engines."""
 
@@ -65,6 +74,21 @@ class RoutingEngine:
     def _matrix_km(self, coords: List[Tuple[float, float]]) -> List[List[Optional[float]]]:
         """Full NxN distance matrix in km (None where unroutable)."""
         raise NotImplementedError
+
+    def _matrix_min(self, coords: List[Tuple[float, float]]) -> List[List[Optional[float]]]:
+        """Full NxN travel-time matrix in minutes (None where unroutable)."""
+        raise NotImplementedError
+
+    def _point_duration_min(self, lat1: float, lon1: float,
+                            lat2: float, lon2: float) -> Optional[float]:
+        """Travel time in minutes for one ordered pair, or None."""
+        raise NotImplementedError
+
+    def _route_path(self, latlons: List[Tuple[float, float]]):
+        """The actual road path for an ordered stop list:
+        ([(lat, lon), ...], km, minutes) or None when the engine cannot
+        produce one (straight-line has no roads)."""
+        return None
 
     def _probe_available(self) -> bool:
         """Cheap availability check, no caching required."""
@@ -117,6 +141,44 @@ class RoutingEngine:
         except Exception:
             return [[None] * len(coords) for _ in coords]
 
+    def matrix_min(self, coords: List[Tuple[float, float]]) -> List[List[Optional[float]]]:
+        if not coords:
+            return []
+        if not self.is_available():
+            return [[None] * len(coords) for _ in coords]
+        with self._stats_lock:
+            self.stats["requests"] += 1
+            self.stats["elements"] += len(coords) * len(coords)
+        try:
+            return self._matrix_min(coords)
+        except Exception:
+            return [[None] * len(coords) for _ in coords]
+
+    def point_duration_min(self, lat1: float, lon1: float,
+                           lat2: float, lon2: float) -> Optional[float]:
+        if not self.is_available():
+            return None
+        with self._stats_lock:
+            self.stats["requests"] += 1
+        try:
+            minutes = self._point_duration_min(lat1, lon1, lat2, lon2)
+        except Exception:
+            minutes = None
+        with self._stats_lock:
+            if minutes is None:
+                self.stats["failures"] += 1
+            else:
+                self.stats["successes"] += 1
+        return minutes
+
+    def route_path(self, latlons: List[Tuple[float, float]]):
+        if not self.is_available():
+            return None
+        try:
+            return self._route_path(latlons)
+        except Exception:
+            return None
+
     def get_stats(self) -> dict:
         with self._stats_lock:
             return {"name": self.name, **dict(self.stats)}
@@ -138,6 +200,18 @@ class HaversineEngine(RoutingEngine):
             [haversine_km(a[0], a[1], b[0], b[1]) for b in coords]
             for a in coords
         ]
+
+    # Straight-line travel-time estimates (no roads involved): the same
+    # constant-speed assumption the ordering layer carried before real
+    # durations existed.
+    def _matrix_min(self, coords):
+        return [
+            [km_to_minutes(haversine_km(a[0], a[1], b[0], b[1])) for b in coords]
+            for a in coords
+        ]
+
+    def _point_duration_min(self, lat1, lon1, lat2, lon2):
+        return km_to_minutes(haversine_km(lat1, lon1, lat2, lon2))
 
 
 # ================== ROUTING CHAIN ==================
@@ -204,6 +278,53 @@ class RoutingChain:
                             haversine_km(*coords[i], *coords[j]),
                             self.max_ratio)
         return result
+
+    def matrix_min(self, coords: List[Tuple[float, float]]) -> List[List[float]]:
+        """NxN travel-time matrix in minutes — same row-wise fallback as
+        matrix_km; cells no road engine could answer get the constant-speed
+        straight-line estimate. Durations are not ratio-validated (there is
+        no plausible-vs check for time)."""
+        n = len(coords)
+        if n == 0:
+            return []
+        result: List[List[Optional[float]]] = [[None] * n for _ in range(n)]
+        for engine in self.engines:
+            missing = any(result[i][j] is None
+                          for i in range(n) for j in range(n))
+            if not missing:
+                break
+            matrix = engine.matrix_min(coords)
+            for i in range(n):
+                for j in range(n):
+                    if result[i][j] is None and matrix[i][j] is not None:
+                        result[i][j] = matrix[i][j]
+        for i in range(n):
+            for j in range(n):
+                if result[i][j] is None:
+                    result[i][j] = km_to_minutes(haversine_km(*coords[i], *coords[j]))
+        return result
+
+    def point_duration_min(self, lat1: float, lon1: float,
+                           lat2: float, lon2: float) -> float:
+        """Travel time in minutes for one ordered pair. Never returns None:
+        the final fallback is the constant-speed straight-line estimate."""
+        for engine in self.engines:
+            minutes = engine.point_duration_min(lat1, lon1, lat2, lon2)
+            if minutes is not None:
+                return minutes
+        return km_to_minutes(haversine_km(lat1, lon1, lat2, lon2))
+
+    def route_path(self, latlons: List[Tuple[float, float]]):
+        """The actual road path for an ordered stop list —
+        ([(lat, lon), ...], km, minutes) — or None when no engine can
+        produce one (e.g. haversine-only chain)."""
+        for engine in self.engines:
+            if engine.name == "haversine":
+                break  # straight lines are not road paths
+            path = engine.route_path(latlons)
+            if path is not None:
+                return path
+        return None
 
     # -- introspection -----------------------------------------------------------
 

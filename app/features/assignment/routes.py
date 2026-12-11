@@ -64,6 +64,57 @@ def get_routes():
     }
 
 
+@router.post("/route-paths")
+def post_route_paths(payload: dict):
+    """The road path each cab will actually drive, for the routes posted in
+    the request body: OSRM Route service polylines over [driver home ->
+    ordered pickups -> office]. The dashboard POSTs the routes it is
+    showing (no saved-file dependency, works for every mode). Additive
+    endpoint — the /routes contract is untouched. A route whose path cannot
+    be computed (no road engine) comes back with "path": null and the
+    dashboard falls back to straight lines."""
+    from app.features.assignment.helpers.routing import get_routing_chain
+
+    routes_in = (payload or {}).get("routes") or []
+    if not isinstance(routes_in, list) or not routes_in:
+        return {"status": "false", "message": "No routes in request.",
+                "routes": []}
+    try:
+        office = config.office_coordinates(payload)
+        chain = get_routing_chain()
+        out = []
+        for route in routes_in:
+            if not isinstance(route, dict):
+                continue
+            users = route.get("assigned_users") or []
+            try:
+                users = sorted(users, key=lambda u: u.get("pickup_order") or 0)
+                latlons = [(float(route["latitude"]), float(route["longitude"]))]
+                latlons += [(float(u["latitude"]), float(u["longitude"]))
+                            for u in users]
+                latlons.append(office)
+            except (KeyError, TypeError, ValueError):
+                continue  # skip routes with unusable coordinates
+            path = chain.route_path(latlons)
+            entry = {"driver_id": route.get("driver_id"), "path": None,
+                     "km": None, "minutes": None}
+            if path is not None:
+                polyline, km, minutes = path
+                # thin the polyline for the wire: every ~5th point is plenty
+                # for a map overlay (keeps the payload small)
+                thin = polyline[::5] + ([polyline[-1]] if len(polyline) % 5 else [])
+                entry.update({"path": [[round(a, 6), round(b, 6)]
+                                       for a, b in thin],
+                              "km": round(km, 1), "minutes": round(minutes, 1)})
+            out.append(entry)
+        return {"status": "true", "distance_source": chain.best_engine_name(),
+                "routes": out}
+    except Exception as e:
+        logger.error(f"route-paths failed: {e}", exc_info=True)
+        return {"status": "false", "message": f"route-paths failed: {e}",
+                "routes": []}
+
+
 @router.get("/visualize", response_class=HTMLResponse)
 def get_visualization():
     # Check for visualize.html in localTesting folder first, then root
