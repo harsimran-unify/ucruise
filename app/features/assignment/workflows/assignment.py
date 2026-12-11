@@ -82,7 +82,7 @@ def _finalize(result: Dict[str, Any],
     if per_mode_file:
         save_standardized_response(
             response, config.SOLVER_OUTPUT_FMT.format(mode=result["mode"]))
-    log_response_metrics(response, result["mode"])
+    log_response_metrics(response, optimization_mode)
     return response
 
 
@@ -211,23 +211,24 @@ def _run_safety_arm(source_id: str,
         result = safety.run_safety_assignment_simplified(
             source_id, parameter, string_param, choice, data=data)
         office = config.office_coordinates(data)
+        matrices = result.get("distance_matrices")
         result["routes"] = _order_pickups(result["routes"], office,
-                                          matrices=result.get("distance_matrices"))
-        result = safety.apply_male_first_sequencing(result, data, office)
+                                          matrices=matrices)
+        result = safety.apply_male_first_sequencing(result, data, office,
+                                                    matrices=matrices)
     except Exception as run_error:
         logger.error(f"❌ Safety assignment failed (source_id={source_id}): "
                      f"{run_error}", exc_info=True)
         return create_error_response(
             error_message=f"Safety assignment failed: {run_error}",
             execution_time=time.time() - started,
-            optimization_mode="female_safety",
+            optimization_mode="safety_optimization",
             parameter=parameter,
             string_param=string_param,
             choice=choice,
         )
-    response = _finalize(result, data, "female_safety", parameter,
+    response = _finalize(result, data, "safety_optimization", parameter,
                          string_param, choice, started, per_mode_file=False)
-    response["optimization_mode"] = "safety_optimization"
     save_standardized_response(response, config.MAIN_OUTPUT_FILE)
     return response
 
@@ -248,22 +249,24 @@ def run_safety_assignment(source_id: str, parameter: int = 1,
         result = safety.run_safety_assignment_simplified(
             source_id, parameter, string_param, choice, data=data)
         office = config.office_coordinates(data)
+        matrices = result.get("distance_matrices")
         result["routes"] = _order_pickups(result["routes"], office,
-                                          matrices=result.get("distance_matrices"))
-        result = safety.apply_male_first_sequencing(result, data, office)
+                                          matrices=matrices)
+        result = safety.apply_male_first_sequencing(result, data, office,
+                                                    matrices=matrices)
     except Exception as run_error:
         logger.error(f"❌ Safety assignment failed (source_id={source_id}): "
                      f"{run_error}", exc_info=True)
         return create_error_response(
             error_message=f"Safety assignment failed: {run_error}",
             execution_time=time.time() - started,
-            optimization_mode="female_safety",
+            optimization_mode="safety_optimization",
             parameter=parameter,
             string_param=string_param,
             choice=choice,
         )
-    return _finalize(result, data, "female_safety", parameter, string_param,
-                     choice, started, per_mode_file=False)
+    return _finalize(result, data, "safety_optimization", parameter,
+                     string_param, choice, started, per_mode_file=False)
 
 
 def _run_solver_profile(source_id: str,

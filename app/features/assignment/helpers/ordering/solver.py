@@ -7,10 +7,10 @@ Replaces two weaknesses of the legacy ordering stack:
    the OFFICE, not the driver's position — the wrong geometry for a
    commute that ends at the office.
 2. Google Directions waypoint optimization is rate-limited and per-call
-   billed; a proper TSP over a cached distance matrix is free, instant, and
+   billed; a proper TSP over a distance matrix is free, instant, and
    optimal for route-sized problems. Directions was removed entirely
    (2026-12-07) — this module is the only pickup-ordering optimizer; the
-   cached -> TSP chain runs in workflows/assignment.py::_order_pickups.
+   TSP runs in workflows/assignment.py::_order_pickups.
 
 Sequences are computed over the RoutingChain (routing/), so they upgrade
 automatically: haversine today, OSRM/Google road distances once an engine is
@@ -98,7 +98,6 @@ class SolverPickupOptimizer:
     routing chain (driver start -> pickups -> office)."""
 
     def __init__(self):
-        self._lock = threading.Lock()
         try:
             from app.features.assignment.helpers.routing import get_routing_chain
             self.chain = get_routing_chain()
@@ -274,9 +273,12 @@ class SolverPickupOptimizer:
     def optimize_routes(self, routes: List[Dict[str, Any]],
                         office_lat: float, office_lon: float,
                         matrices: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-        with self._lock:
-            return [self.optimize_route(r, office_lat, office_lon, matrices)
-                    for r in routes]
+        # No lock: the optimizer holds no mutable per-route state (costs come
+        # sliced from the caller's matrices or the thread-safe routing chain),
+        # and the old lock serialized concurrent requests' ordering behind one
+        # key for no correctness benefit.
+        return [self.optimize_route(r, office_lat, office_lon, matrices)
+                for r in routes]
 
     def save_cache(self):
         if self.chain is not None:

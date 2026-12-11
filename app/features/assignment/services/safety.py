@@ -129,8 +129,9 @@ def repair_gender_pairing(
                 and not allow_female_only)
 
     def route_km(stops: List[int], d: int) -> float:
-        """driver home -> stops in order -> office (driver->office constant
-        leg excluded; it is identical for every candidate)."""
+        """driver home -> stops in order -> office (the final office leg IS
+        included; it is identical for every candidate, so candidate
+        comparisons are unaffected)."""
         if not stops:
             return 0.0
         home = n_users + d
@@ -334,11 +335,16 @@ def enforce_male_first_pickup(routes: List[Dict[str, Any]],
 
 def apply_male_first_sequencing(result: Dict[str, Any],
                                 data: Dict[str, Any],
-                                office: Tuple[float, float]) -> Dict[str, Any]:
+                                office: Tuple[float, float],
+                                matrices: Optional[Dict[str, Any]] = None
+                                ) -> Dict[str, Any]:
     """Workflow step, runs AFTER pickup ordering: enforce the male-first
-    rule over a safety result's routes. Rebuilds the gender/index/matrix
-    context from the API payload (the routing distance cache makes the
-    matrix rebuild cheap) and updates metadata.repair.male_first_reorders."""
+    rule over a safety result's routes. Uses the km matrix the solve already
+    built (passed through the workflow as `matrices` — over [assignable
+    users..., drivers..., office], the exact layout this step needs) instead
+    of re-querying the routing chain; rebuilds only when the matrices are
+    absent or the shape doesn't match. Updates
+    metadata.repair.male_first_reorders."""
     routes = result.get("routes") or []
     if not routes:
         return result
@@ -348,9 +354,14 @@ def apply_male_first_sequencing(result: Dict[str, Any],
     if not assignable or not drivers:
         return result
     n = len(assignable)
-    coords = [(u["latitude"], u["longitude"]) for u in assignable] + \
-             [(d["latitude"], d["longitude"]) for d in drivers] + [office]
-    km_matrix = get_routing_chain().matrix_km(coords)
+    km_matrix = None
+    if matrices and isinstance(matrices.get("km"), list) \
+            and len(matrices["km"]) == n + len(drivers) + 1:
+        km_matrix = matrices["km"]
+    if km_matrix is None:
+        coords = [(u["latitude"], u["longitude"]) for u in assignable] + \
+                 [(d["latitude"], d["longitude"]) for d in drivers] + [office]
+        km_matrix = get_routing_chain().matrix_km(coords)
     id_to_idx = {str(u["user_id"]): i for i, u in enumerate(assignable)}
     driver_idx_by_id = {d["driver_id"]: i for i, d in enumerate(drivers)}
     reordered = enforce_male_first_pickup(
@@ -438,14 +449,14 @@ def run_safety_assignment_simplified(source_id: str,
         assignable = []
         dropped = set()
     else:
-        # Same matrix the solve uses, shared with the repair pass — plus the
-        # minute matrix the ordering layer slices (no per-pair OSRM queries).
+        # Same matrices the solve uses, shared with the repair pass and the
+        # ordering/male-first workflow steps — ONE engine round trip for both
+        # (see RoutingChain.matrix_both).
         chain = get_routing_chain()
         chain_stats_before = {s.get("name"): dict(s) for s in chain.get_stats()}
         coords = [(u["latitude"], u["longitude"]) for u in assignable] + \
                  [(d["latitude"], d["longitude"]) for d in drivers] + [office]
-        km_matrix = chain.matrix_km(coords)
-        min_matrix = chain.matrix_min(coords)
+        km_matrix, min_matrix = chain.matrix_both(coords)
 
         t0 = time.time()
         # solve_with_rescue (2026-12-11): the safety solve now carries the

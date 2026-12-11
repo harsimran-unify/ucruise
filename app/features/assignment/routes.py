@@ -40,12 +40,15 @@ def get_routes():
                     return FileResponse(str(config.MAIN_OUTPUT_FILE),
                                         media_type="application/json")
                 elif isinstance(data, dict) and "data" in data:
-                    # New standardized format - return the data array
-                    return {
-                        "status": "true",
-                        "data": data["data"] if data["data"] else [],
-                        "message": "Data loaded from drivers_and_routes.json"
-                    }
+                    # Standardized format — return the FULL payload (routes +
+                    # unassignedUsers/unassignedDrivers/metadata/company/...),
+                    # not just the data array: consumers (incl. the dashboard's
+                    # single-mode fallback) read the unassigned pools and the
+                    # office from it. "message" kept for the old wrapper shape.
+                    out = dict(data)
+                    out.setdefault(
+                        "message", "Data loaded from drivers_and_routes.json")
+                    return out
                 else:
                     return {
                         "status": "true",
@@ -80,7 +83,15 @@ def post_route_paths(payload: dict):
         return {"status": "false", "message": "No routes in request.",
                 "routes": []}
     try:
-        office = config.office_coordinates(payload)
+        # Office resolution mirrors the assignment flow: an explicit
+        # "office" (or the payload's "company") wins, else config.json's
+        # office — the config fallback alone can disagree with the office
+        # the assignment actually used when the company carries its own
+        # coordinates.
+        office_probe = dict(payload or {})
+        if "company" not in office_probe and office_probe.get("office"):
+            office_probe["company"] = office_probe["office"]
+        office = config.office_coordinates(office_probe)
         chain = get_routing_chain()
         out = []
         for route in routes_in:
@@ -101,8 +112,12 @@ def post_route_paths(payload: dict):
             if path is not None:
                 polyline, km, minutes = path
                 # thin the polyline for the wire: every ~5th point is plenty
-                # for a map overlay (keeps the payload small)
-                thin = polyline[::5] + ([polyline[-1]] if len(polyline) % 5 else [])
+                # for a map overlay (keeps the payload small); always keep the
+                # exact final point, without duplicating it when the stride
+                # already landed on it
+                thin = polyline[::5]
+                if not thin or thin[-1] != polyline[-1]:
+                    thin.append(polyline[-1])
                 entry.update({"path": [[round(a, 6), round(b, 6)]
                                        for a, b in thin],
                               "km": round(km, 1), "minutes": round(minutes, 1)})

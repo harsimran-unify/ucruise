@@ -8,7 +8,6 @@
     }
   },
   "solver": {
-    "enabled": true,
     "runtime_seconds": 3.0,
     "seed": 1,
     "drop_penalty_km": 40.0,

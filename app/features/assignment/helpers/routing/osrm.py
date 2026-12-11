@@ -94,7 +94,8 @@ class OsrmEngine(RoutingEngine):
         self._call_lock = threading.Lock()       # serialize engine queries
         self._snap_lock = threading.Lock()
         self._snapped: dict = {}                 # (lat, lon) -> (lat, lon) | None
-        self.stats.update({"table_calls": 0, "snap_flags": 0, "ratio_flags": 0})
+        self.stats.update({"table_calls": 0, "route_calls": 0,
+                           "snap_flags": 0, "ratio_flags": 0})
 
     # -- availability -------------------------------------------------------
 
@@ -163,11 +164,13 @@ class OsrmEngine(RoutingEngine):
 
     # -- binding adapters -----------------------------------------------------
     #
-    # osrm-bindings wheels differ slightly in strictness: the 26.10 dev
-    # wheels require Coordinate objects and reject ctor kwargs like
-    # number_of_results, while older/other builds accept raw (lon, lat)
-    # tuples. Both verified forms are covered; failures degrade through the
-    # base class to haversine, never crash a request.
+    # osrm-bindings wheels differ in strictness: the 26.10 dev wheels route
+    # every annotations assignment through an osrm_ext.TableAnnotationsType
+    # enum built from a NAME string (see _set_annotations — combined requests
+    # ride the "all" name), while older/other builds accept raw (lon, lat)
+    # tuples and plain strings everywhere. Both verified forms are covered;
+    # failures degrade through the base class to haversine, never crash a
+    # request.
 
     @staticmethod
     def _wrap_coords(lonlat_list: List[Tuple[float, float]]):
@@ -183,10 +186,21 @@ class OsrmEngine(RoutingEngine):
     def _set_annotations(params, annotation: str = "distance") -> None:
         import osrm
         try:
-            params.annotations = annotation          # 26.10 wheels: plain string
+            params.annotations = annotation          # wheels whose setter converts an enum NAME string
         except Exception:
-            if hasattr(osrm, "TableAnnotationsType"):
-                params.annotations = osrm.TableAnnotationsType(annotation)
+            # The 26.10 dev wheel's setter wants an
+            # osrm.osrm_ext.TableAnnotationsType built from a NAME string
+            # ("duration"=1, "distance"=2, "all"=3 — there is no combined
+            # name) and SILENTLY KEEPS THE OLD VALUE when the name is
+            # unknown. Combined requests must therefore map to "all"
+            # (distances + durations + extras) before reaching the setter.
+            try:
+                from osrm import osrm_ext
+                name = {"duration,distance": "all"}.get(annotation, annotation)
+                params.annotations = osrm_ext.TableAnnotationsType(name)
+            except Exception:
+                pass  # keep whatever the params carry; the response check
+                      # below fails loudly and the chain degrades gracefully
 
     # -- snapping -------------------------------------------------------------
 
@@ -240,7 +254,10 @@ class OsrmEngine(RoutingEngine):
 
     # -- matrix -----------------------------------------------------------------
 
-    def _matrix_km(self, coords: List[Tuple[float, float]]) -> List[List[Optional[float]]]:
+    def _table_response(self, coords: List[Tuple[float, float]], annotation: str):
+        """One Table call over the snapped coordinates with the given
+        annotations string; returns the raw response dict. Raises on
+        failure — callers degrade through the RoutingEngine wrappers."""
         import osrm
 
         n = len(coords)
@@ -254,17 +271,24 @@ class OsrmEngine(RoutingEngine):
         params = osrm.TableParameters(
             coordinates=self._wrap_coords([(lon, lat) for (lat, lon) in snapped]),
             radiuses=[self._snap_radius_m] * n)
-        self._set_annotations(params)
+        self._set_annotations(params, annotation)
         with self._call_lock:
             res = client.Table(params)
-        if "distances" not in res:
-            raise RuntimeError(f"OSRM table response has no distances "
-                               f"(code={'ok' if 'code' not in res else res['code']})")
-
         with self._stats_lock:
             self.stats["table_calls"] += 1
+        return res
 
-        table = res["distances"]                    # meters, None where unroutable
+    @staticmethod
+    def _require(res: dict, key: str, what: str) -> None:
+        if key not in res:
+            raise RuntimeError(f"OSRM table response has no {what} "
+                               f"(code={'ok' if 'code' not in res else res['code']})")
+
+    def _parse_km_table(self, res: dict, coords: List[Tuple[float, float]]):
+        """distances (meters) -> km matrix with ratio flagging; None cells
+        pass through for the chain to fill."""
+        n = len(coords)
+        table = res["distances"]
         km: List[List[Optional[float]]] = []
         flagged = 0
         for i in range(n):
@@ -289,6 +313,18 @@ class OsrmEngine(RoutingEngine):
                          f"({self._ratio_warn_threshold:.1f}x) - check those pins")
         return km
 
+    def _parse_min_table(self, res: dict, n: int):
+        """durations (seconds) -> minutes matrix; None cells pass through."""
+        table = res["durations"]
+        return [[None if (cell := row[j] if j < len(row) else None) is None
+                 else float(cell) / 60.0
+                 for j in range(n)] for row in table]
+
+    def _matrix_km(self, coords: List[Tuple[float, float]]) -> List[List[Optional[float]]]:
+        res = self._table_response(coords, "distance")
+        self._require(res, "distances", "distances")
+        return self._parse_km_table(res, coords)
+
     # OSRM road/straight ratios above this are counted as suspicious (the
     # chain's validate_road_distance still gates cells at the config max).
     _ratio_warn_threshold = 3.0
@@ -305,33 +341,26 @@ class OsrmEngine(RoutingEngine):
         """NxN travel-time matrix in MINUTES via one Table call
         (annotations=duration, seconds -> minutes). Same snapping and
         degradation rules as _matrix_km: unroutable cells stay None."""
-        import osrm
+        res = self._table_response(coords, "duration")
+        self._require(res, "durations", "durations")
+        return self._parse_min_table(res, len(coords))
 
-        n = len(coords)
-        if n > self._max_table_locations:
-            raise ValueError(f"OSRM table of {n}x{n} exceeds "
-                             f"max_table_locations={self._max_table_locations}")
-
-        client = self._get_client()
-        snapped = self._snap_all(coords)
-
-        params = osrm.TableParameters(
-            coordinates=self._wrap_coords([(lon, lat) for (lat, lon) in snapped]),
-            radiuses=[self._snap_radius_m] * n)
-        self._set_annotations(params, "duration")
-        with self._call_lock:
-            res = client.Table(params)
-        if "durations" not in res:
-            raise RuntimeError(f"OSRM table response has no durations "
-                               f"(code={'ok' if 'code' not in res else res['code']})")
-
-        with self._stats_lock:
-            self.stats["table_calls"] += 1
-
-        table = res["durations"]                    # seconds, None where unroutable
-        return [[None if (cell := row[j] if j < len(row) else None) is None
-                 else float(cell) / 60.0
-                 for j in range(n)] for row in table]
+    def matrix_both(self, coords: List[Tuple[float, float]]):
+        """(km, minutes) matrices from ONE Table call
+        (annotations=duration,distance — one engine round trip instead of
+        two for the coordinates every run needs anyway). Any failure
+        (a wheel that rejects the combined annotation string, an unexpected
+        response shape) falls back to the two-call default."""
+        try:
+            res = self._table_response(coords, "duration,distance")
+            self._require(res, "distances", "distances")
+            self._require(res, "durations", "durations")
+            return (self._parse_km_table(res, coords),
+                    self._parse_min_table(res, len(coords)))
+        except Exception as e:
+            logger.debug(f"🛣️ OSRM combined-annotation table unavailable "
+                         f"({e}); falling back to two Table calls")
+            return super().matrix_both(coords)
 
     def _point_duration_min(self, lat1: float, lon1: float,
                             lat2: float, lon2: float) -> Optional[float]:
@@ -367,7 +396,7 @@ class OsrmEngine(RoutingEngine):
             raise RuntimeError("OSRM route response has no routes")
 
         with self._stats_lock:
-            self.stats["table_calls"] += 1
+            self.stats["route_calls"] += 1
 
         r = routes[0]
         geom = r.get("geometry")

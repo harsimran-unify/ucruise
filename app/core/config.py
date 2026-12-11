@@ -11,8 +11,8 @@ Single source of truth for:
   - office coordinates (API payload -> config.json -> documented fallback),
   - the solver block (with defaults).
 
-Plain stdlib + python-dotenv on purpose: the project pins pydantic<2 and
-pydantic-settings is a v2-only package.
+Plain stdlib + python-dotenv on purpose: no pydantic-settings, config.json
+is read directly by this module.
 """
 
 import json
@@ -45,7 +45,6 @@ VISUALIZE_CANDIDATES = (
 OFFICE_FALLBACK = (30.6810489, 76.7260711)  # documented office fallback
 
 SOLVER_DEFAULTS = {
-    "enabled": True,
     "runtime_seconds": 3.0,
     "seed": 1,
     "drop_penalty_km": 40.0,
@@ -128,10 +127,6 @@ def solver_profile(mode: str) -> dict:
     profile = dict(SOLVER_PROFILE_DEFAULT)
     profile.update((solver_config().get("profiles") or {}).get(mode) or {})
     return profile
-
-
-def solver_enabled() -> bool:
-    return bool(solver_config().get("enabled", False))
 
 
 def osrm_dataset_path() -> "Path":

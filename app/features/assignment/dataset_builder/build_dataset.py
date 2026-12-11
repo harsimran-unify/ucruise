@@ -334,8 +334,6 @@ def main() -> int:
             carve_pyosmium(zone, region, carve_bbox(args.buffer_km))
     log("input", f"regional extract ready: {region} "
                  f"({region.stat().st_size // MB} MB)")
-    log("input", f"regional extract ready: {region} "
-                 f"({region.stat().st_size // MB} MB)")
 
     # osrm-extract names its output after the INPUT file — standardize the
     # input to tricity.osm.pbf so every downstream step and the deployed

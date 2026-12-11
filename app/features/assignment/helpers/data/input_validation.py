@@ -7,6 +7,8 @@ ValueError, which the assignment workflow turns into a standard failed
 response.
 """
 
+from collections import Counter
+
 from app.infrastructure.logging.logger import get_logger
 
 
@@ -71,6 +73,10 @@ def validate_input_data(data):
         raise ValueError("No drivers found in API response")
 
     # Validate drivers comprehensively (allow duplicates for pick/drop scenarios)
+    # Duplicate counts come from one O(D) pass — the old nested per-driver
+    # scan was O(D²) and dominated validation on the 2000-driver fleets the
+    # pre-filter was built for.
+    id_counts = Counter(str(d.get("id", "")) for d in all_drivers)
     duplicate_driver_count = 0
     for i, driver in enumerate(all_drivers):
         if not isinstance(driver, dict):
@@ -84,10 +90,7 @@ def validate_input_data(data):
                 raise ValueError(f"Driver {i} has null/empty {field}")
 
         # Count duplicates but don't error (legitimate for pick/drop scenarios)
-        driver_id = str(driver["id"])
-        duplicate_count = sum(1 for d in all_drivers
-                              if str(d.get("id", "")) == driver_id)
-        if duplicate_count > 1:
+        if id_counts[str(driver["id"])] > 1:
             duplicate_driver_count += 1
 
         # Validate driver coordinates

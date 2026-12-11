@@ -5,13 +5,13 @@ haversine_km is the project's single haversine; RoutingEngine is the
 pluggable engine contract (availability probe, stats, never-raise
 wrappers) and HaversineEngine its always-available straight-line
 implementation; RoutingChain resolves queries through engines in config
-order — cache first, haversine always last. All public methods return
+order — haversine always last. All public methods return
 kilometers; engines convert from their native units internally.
 
-Today haversine is the only engine: the Google Routes matrix engine was
-removed 2026-12-07 (probe failures + element budget; recoverable from git
-history — docs/route-optimization-research.md documents the engine
-pattern).
+The OSRM engine (routing/osrm.py) sits in front of haversine in the chain;
+the Google Routes matrix engine was removed 2026-12-07 (probe failures +
+element budget; recoverable from git history —
+docs/route-optimization-research.md documents the engine pattern).
 """
 
 import math
@@ -154,6 +154,13 @@ class RoutingEngine:
         except Exception:
             return [[None] * len(coords) for _ in coords]
 
+    def matrix_both(self, coords: List[Tuple[float, float]]):
+        """(km_matrix, min_matrix) in one engine pass when the engine can
+        answer both annotations together (OSRM: one Table call). Engines
+        that cannot simply run their two matrix methods — same result, no
+        harm. Never raises (wraps the never-raise matrix methods)."""
+        return self.matrix_km(coords), self.matrix_min(coords)
+
     def point_duration_min(self, lat1: float, lon1: float,
                            lat2: float, lon2: float) -> Optional[float]:
         if not self.is_available():
@@ -230,7 +237,6 @@ class RoutingChain:
         self.engines = engines
         self.cache = cache
         self.max_ratio = max_ratio
-        self._lock = threading.RLock()
 
     # -- single pair ----------------------------------------------------------
 
@@ -263,9 +269,8 @@ class RoutingChain:
             return []
         result = [[None] * n for _ in range(n)]
         for engine in self.engines:
-            missing = [(i, j) for i in range(n) for j in range(n)
-                       if result[i][j] is None]
-            if not missing:
+            if all(result[i][j] is not None
+                   for i in range(n) for j in range(n)):
                 break
             # Engines answer in full matrices, so ask once and accept the
             # cost for the cells that get filled.
@@ -303,6 +308,41 @@ class RoutingChain:
                 if result[i][j] is None:
                     result[i][j] = km_to_minutes(haversine_km(*coords[i], *coords[j]))
         return result
+
+    def matrix_both(self, coords: List[Tuple[float, float]]):
+        """(km, minutes) matrices in one pass: engines that answer both
+        annotations together (OSRM — one Table call) fill both matrices per
+        engine round trip; the same row-wise fallback and haversine-last
+        rules as the separate matrix methods apply. Durations are not
+        ratio-validated."""
+        n = len(coords)
+        if n == 0:
+            return [], []
+        km_result: List[List[Optional[float]]] = [[None] * n for _ in range(n)]
+        min_result: List[List[Optional[float]]] = [[None] * n for _ in range(n)]
+        for engine in self.engines:
+            if engine.name == "haversine":
+                break  # the straight-line fill below IS the haversine engine
+            if all(km_result[i][j] is not None and min_result[i][j] is not None
+                   for i in range(n) for j in range(n)):
+                break
+            km_m, min_m = engine.matrix_both(coords)
+            for i in range(n):
+                for j in range(n):
+                    if km_result[i][j] is None and km_m[i][j] is not None:
+                        km_result[i][j] = validate_road_distance(
+                            km_m[i][j],
+                            haversine_km(*coords[i], *coords[j]),
+                            self.max_ratio)
+                    if min_result[i][j] is None and min_m[i][j] is not None:
+                        min_result[i][j] = min_m[i][j]
+        for i in range(n):
+            for j in range(n):
+                if km_result[i][j] is None:
+                    km_result[i][j] = haversine_km(*coords[i], *coords[j])
+                if min_result[i][j] is None:
+                    min_result[i][j] = km_to_minutes(haversine_km(*coords[i], *coords[j]))
+        return km_result, min_result
 
     def point_duration_min(self, lat1: float, lon1: float,
                            lat2: float, lon2: float) -> float:

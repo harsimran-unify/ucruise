@@ -1,17 +1,22 @@
 """
-Assignment response schemas (pydantic v1 — the project pins pydantic<2; do
-NOT modernize @validator / class Config).
+Assignment response schemas (pydantic v2 — migrated from v1 2026-12-11:
+`root_validator(pre=True)` → `model_validator(mode="before")`, `.dict()` →
+`.model_dump()`; no pydantic-settings).
 
 These models ARE the response contract:
-  - field declaration order = JSON key order (pydantic v1 .dict() emits
-    fields in declaration order), replacing the legacy hand-maintained
-    FIELD_ORDER lists,
+  - field declaration order = JSON key order (pydantic v2 model_dump emits
+    fields in declaration order, same as v1 .dict() did), replacing the
+    legacy hand-maintained FIELD_ORDER lists,
   - Optional fields reproduce the None-filling the legacy creators did,
-  - the shared pre-root-validator replaces standardize_coordinates
+  - the shared before-model-validator replaces standardize_coordinates
     (lat/lng -> latitude/longitude, numeric-string coercion happens via the
     Optional[float] coordinate fields),
   - free-text fields are Optional[Any] so values pass through exactly as
-    the legacy creators kept them.
+    the legacy creators kept them,
+  - the ordering-layer per-route metrics (ordering_source, route km/minutes,
+    sequence savings) are declared on Route since 2026-12-11 — before the
+    v2 migration they were computed, merged into each route, and then
+    silently dropped by v1's extra-field ignore.
 
 app/features/assignment/helpers/data/output_builder.py assembles payloads
 through these models.
@@ -19,14 +24,15 @@ through these models.
 
 from typing import Any, List, Optional
 
-from pydantic import BaseModel, root_validator
+from pydantic import BaseModel, model_validator
 
 
 class _CoordinateNormalizer(BaseModel):
     """lat/lng -> latitude/longitude, mirroring the legacy
     standardize_coordinates helper."""
 
-    @root_validator(pre=True)
+    @model_validator(mode="before")
+    @classmethod
     def _normalize_coordinates(cls, values):
         if isinstance(values, dict):
             if "lat" in values and "latitude" not in values:
@@ -114,6 +120,15 @@ class Route(_CoordinateNormalizer):
     registration_no: Optional[Any] = None
     shift_type_id: Optional[Any] = None
     route_no: Optional[int] = None
+    # Ordering-layer metrics (computed by helpers/ordering/solver.py, merged
+    # into every route dict; None when the ordering step skipped/failed the
+    # route). Declared 2026-12-11 — previously computed then silently
+    # dropped by pydantic's extra-field ignore.
+    ordering_source: Optional[str] = None
+    route_distance_km: Optional[float] = None
+    route_duration_min: Optional[float] = None
+    sequence_km_saved_vs_input: Optional[float] = None
+    sequence_min_saved_vs_input: Optional[float] = None
     assigned_users: List[AssignedUser] = []
 
 
@@ -132,10 +147,10 @@ class AssignmentResponse(BaseModel):
     metadata: Optional[Any] = None
 
     def dict_omit_absent_optionals(self) -> dict:
-        """.dict() plus the legacy rule: company / shift / string_param /
-        choice / metadata are present only when not None (every other key,
-        including None-filled ones, is always present)."""
-        out = self.dict()
+        """.model_dump() plus the legacy rule: company / shift /
+        string_param / choice / metadata are present only when not None
+        (every other key, including None-filled ones, is always present)."""
+        out = self.model_dump()
         for key in ("company", "shift", "string_param", "choice", "metadata"):
             if out.get(key) is None:
                 out.pop(key, None)

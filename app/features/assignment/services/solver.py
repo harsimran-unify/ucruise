@@ -16,8 +16,8 @@ One global PyVRP solve; every mode is a profile of the same model:
     prize (smooth routes over coverage). When capacity is genuinely
     insufficient, every profile falls back to optional — required clients
     with too few seats would make the instance infeasible.
-  - Distances come from the routing helpers (helpers/routing): the Google
-    matrix engine when enabled, cached haversine otherwise.
+  - Distances come from the routing helpers (helpers/routing): OSRM when
+    the engine is up, haversine otherwise.
   - Profiles (app/core/config.json "solver".profiles) differ by vehicle
     fixed cost, drop penalty, and the required flag:
       capacity_optimization         - high fixed cost, required: fewest,
@@ -67,10 +67,20 @@ def _driver_seats(driver: Dict[str, Any]) -> int:
 
 def _user_records(data: Dict[str, Any]) -> List[Dict[str, Any]]:
     users = []
+    seen = set()
     for u in data.get("users") or []:
         try:
+            uid = str(u.get("id", ""))
+            if uid in seen:
+                # Mirror the driver rule: duplicates are skipped, one seat each
+                # (a duplicated user would otherwise take two seats, collide
+                # in the ordering layer's user_idx map, and collapse a safety
+                # route through its id->index rebuild).
+                logger.warning(f"Skipping duplicate user id: {uid}")
+                continue
+            seen.add(uid)
             users.append({
-                "user_id": str(u.get("id", "")),
+                "user_id": uid,
                 "latitude": float(u["latitude"]),
                 "longitude": float(u["longitude"]),
                 "office_distance": float(u.get("office_distance") or 0.0),
@@ -435,7 +445,12 @@ def solve_with_rescue(users: List[Dict[str, Any]],
     rescue_users = [users[i] for i in dropped_idxs]
     rescue_drivers = [drivers[d] for d in idle]
     office_idx = n_users + n_drivers
-    idx_map = dropped_idxs + idle + [office_idx]
+    # idle holds driver POSITIONS (0..m-1); the matrix indexes drivers at
+    # n_users + d. Slice the sub-matrix over [dropped users..., idle drivers'
+    # REAL matrix rows..., office] — raw positions would map each idle driver
+    # onto some user's row and the rescue would pick cabs by garbage
+    # distances (fixed 2026-12-11).
+    idx_map = dropped_idxs + [n_users + d for d in idle] + [office_idx]
     sub_matrix = [[km_matrix[a][b] for b in idx_map] for a in idx_map]
 
     # Required clients + zero fixed cost + huge prize: serve everyone who
@@ -583,9 +598,12 @@ def _distance_matrices(users: List[Dict[str, Any]],
     chain = get_routing_chain()
     coords = [(u["latitude"], u["longitude"]) for u in users] + \
              [(d["latitude"], d["longitude"]) for d in drivers] + [office]
+    # ONE engine round trip for both matrices (OSRM answers distance+duration
+    # in a single Table call; engines that can't combine fall back to two).
+    km, mins = chain.matrix_both(coords)
     return {
-        "km": chain.matrix_km(coords),
-        "min": chain.matrix_min(coords),
+        "km": km,
+        "min": mins,
         "user_idx": {u["user_id"]: i for i, u in enumerate(users)},
         "driver_idx": {d["driver_id"]: len(users) + i
                        for i, d in enumerate(drivers)},
@@ -710,7 +728,3 @@ def run_solver_assignment(source_id: str,
         "company": data.get("company"),
         "shift": data.get("shift"),
     }
-
-
-def solver_enabled() -> bool:
-    return config.solver_enabled()

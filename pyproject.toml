@@ -6,7 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi",
     "uvicorn[standard]",
-    "pydantic>=1.10,<2",  # code uses v1 API (@validator, class Config)
+    "pydantic>=2",  # migrated from v1 2026-12-11 (model_validator / model_dump); no pydantic-settings
     "requests",
     "python-dotenv",
     "pyvrp>=0.14.1",
