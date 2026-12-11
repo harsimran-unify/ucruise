@@ -182,25 +182,32 @@ class OsrmEngine(RoutingEngine):
                 pass
         return [tuple(p) for p in lonlat_list]
 
+    # Annotation-name mapping applied BEFORE any setter attempt: the wheel's
+    # TableAnnotationsType enum has no combined name, so the combined request
+    # rides "all" (distances + durations + extras). Feeding the setter a
+    # non-name string makes nanobind print a conversion diagnostic to stderr
+    # AND silently keep the old annotation value.
+    _ANNOTATION_NAME_MAP = {"duration,distance": "all"}
+
     @staticmethod
     def _set_annotations(params, annotation: str = "distance") -> None:
         import osrm
+        # Attempt ONE clean conversion with a valid enum name — never a
+        # raw combined string (that fails noisily and leaves the default
+        # annotation in place, which the response check below would then
+        # reject). Fallbacks cover wheels whose setter wants the enum type.
+        name = OsrmEngine._ANNOTATION_NAME_MAP.get(annotation, annotation)
         try:
-            params.annotations = annotation          # wheels whose setter converts an enum NAME string
+            params.annotations = name
+            return
         except Exception:
-            # The 26.10 dev wheel's setter wants an
-            # osrm.osrm_ext.TableAnnotationsType built from a NAME string
-            # ("duration"=1, "distance"=2, "all"=3 — there is no combined
-            # name) and SILENTLY KEEPS THE OLD VALUE when the name is
-            # unknown. Combined requests must therefore map to "all"
-            # (distances + durations + extras) before reaching the setter.
-            try:
-                from osrm import osrm_ext
-                name = {"duration,distance": "all"}.get(annotation, annotation)
-                params.annotations = osrm_ext.TableAnnotationsType(name)
-            except Exception:
-                pass  # keep whatever the params carry; the response check
-                      # below fails loudly and the chain degrades gracefully
+            pass
+        try:
+            from osrm import osrm_ext
+            params.annotations = osrm_ext.TableAnnotationsType(name)
+        except Exception:
+            pass  # keep whatever the params carry; the response check
+                  # below fails loudly and the chain degrades gracefully
 
     # -- snapping -------------------------------------------------------------
 
