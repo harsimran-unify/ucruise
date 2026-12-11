@@ -545,6 +545,54 @@ def _prefilter_drivers(drivers: List[Dict[str, Any]],
     return kept, pruned
 
 
+def _data_quality_summary(chain, before: Dict[str, dict]) -> Optional[Dict[str, int]]:
+    """Per-run OSRM data-quality delta from the engines' counters (decided
+    2026-12-11: per-event warnings are DEBUG; each run logs ONE line with
+    the counts). Returns {"snap_failed_pins": n, "ratio_flagged_cells": n}
+    or None when this run had no quality issues."""
+    delta: Dict[str, int] = {}
+    for s in chain.get_stats():
+        b = before.get(s.get("name"), {})
+        for key, label in (("snap_flags", "snap_failed_pins"),
+                           ("ratio_flags", "ratio_flagged_cells")):
+            d = int(s.get(key) or 0) - int(b.get(key) or 0)
+            if d > 0:
+                delta[label] = delta.get(label, 0) + d
+    if not delta:
+        return None
+    parts = []
+    if delta.get("snap_failed_pins"):
+        parts.append(f"{delta['snap_failed_pins']} pin(s) could not snap to a "
+                     "road (haversine fallback for their pairs)")
+    if delta.get("ratio_flagged_cells"):
+        parts.append(f"{delta['ratio_flagged_cells']} cell(s) exceeded the "
+                     "3.0x road/straight ratio bound (straight-line used)")
+    logger.warning(f"🛣️ OSRM data quality this run: " + "; ".join(parts))
+    return delta
+
+
+def _distance_matrices(users: List[Dict[str, Any]],
+                       drivers: List[Dict[str, Any]],
+                       office: Tuple[float, float]) -> Dict[str, Any]:
+    """km + travel-minute matrices over [users..., drivers..., office], built
+    ONCE and sliced per route by the ordering layer (2026-12-11 perf fix:
+    ordering used to re-query OSRM per pair — ~170s of the 233s wall on a
+    667-user run; slicing the prebuilt matrix cuts that to ~1-2s). The
+    ordering layer falls back to per-pair queries when this is absent or a
+    route's users/driver cannot be resolved to matrix indices."""
+    chain = get_routing_chain()
+    coords = [(u["latitude"], u["longitude"]) for u in users] + \
+             [(d["latitude"], d["longitude"]) for d in drivers] + [office]
+    return {
+        "km": chain.matrix_km(coords),
+        "min": chain.matrix_min(coords),
+        "user_idx": {u["user_id"]: i for i, u in enumerate(users)},
+        "driver_idx": {d["driver_id"]: len(users) + i
+                       for i, d in enumerate(drivers)},
+        "office_idx": len(users) + len(drivers),
+    }
+
+
 def run_solver_assignment(source_id: str,
                           parameter: int = 1,
                           string_param: str = "",
@@ -573,6 +621,11 @@ def run_solver_assignment(source_id: str,
     if not users or not drivers:
         raise ValueError(f"Empty instance: {len(users)} users, {len(drivers)} drivers")
 
+    # OSRM data-quality counters are captured before any chain use this run
+    # (pre-filter included) so the summary line counts THIS run only.
+    chain_stats_before = {s.get("name"): dict(s)
+                          for s in get_routing_chain().get_stats()}
+
     # Driver-pool pre-filter (dormant below the fleet-size trigger).
     prefilter_meta = None
     pre_cfg = cfg.get("prefilter") or {}
@@ -586,11 +639,16 @@ def run_solver_assignment(source_id: str,
             raise ValueError("Pre-filter excluded every driver "
                              "(max_driver_office_km too tight?)")
 
+    # Distance matrices built once for BOTH the solve and the ordering layer
+    # (solve consumes the km matrix; the workflow's ordering step slices
+    # both per route instead of re-querying OSRM per pair).
+    matrices = _distance_matrices(users, drivers, office)
+
     t0 = time.time()
     routes_by_driver, dropped, rescue_stats = solve_with_rescue(
         users, drivers, office, profile,
         float(cfg.get("runtime_seconds", 3.0)), int(cfg.get("seed", 1)),
-        stop_cfg=cfg.get("stop"))
+        km_matrix=matrices["km"], stop_cfg=cfg.get("stop"))
     solve_seconds = time.time() - t0
     logger.info(f"🧩 PyVRP solved in {solve_seconds:.2f}s: "
                 f"{len(users) - len(dropped)} assigned, {len(dropped)} dropped")
@@ -636,17 +694,19 @@ def run_solver_assignment(source_id: str,
         "solve_seconds": round(solve_seconds, 3),
         "distance_source": get_routing_chain().best_engine_name(),
         "rescue": rescue_stats,
-        "snap_flags": sum(int(e.get("snap_flags") or 0)
-                          for e in get_routing_chain().get_stats()),
     }
     if prefilter_meta is not None:
         metadata["prefilter"] = prefilter_meta
+    quality = _data_quality_summary(get_routing_chain(), chain_stats_before)
+    if quality is not None:
+        metadata["data_quality"] = quality
     return {
         "mode": label,
         "routes": routes,
         "unassigned_users": unassigned_users,
         "unassigned_drivers": unassigned_drivers,
         "metadata": metadata,
+        "distance_matrices": matrices,
         "company": data.get("company"),
         "shift": data.get("shift"),
     }

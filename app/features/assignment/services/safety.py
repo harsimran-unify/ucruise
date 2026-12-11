@@ -420,6 +420,7 @@ def run_safety_assignment_simplified(source_id: str,
     routes_by_driver: List[List[int]] = [[] for _ in drivers]
     dropped: set = set(range(n))
     km_matrix: Optional[List[List[float]]] = None
+    min_matrix: Optional[List[List[float]]] = None
     stats: Dict[str, int] = {"swaps": 0, "moves": 0, "inserts": 0,
                              "demoted_females": 0,
                              "male_first_reorders": 0}
@@ -437,11 +438,14 @@ def run_safety_assignment_simplified(source_id: str,
         assignable = []
         dropped = set()
     else:
-        # Same matrix the solve uses, shared with the repair pass.
+        # Same matrix the solve uses, shared with the repair pass — plus the
+        # minute matrix the ordering layer slices (no per-pair OSRM queries).
         chain = get_routing_chain()
+        chain_stats_before = {s.get("name"): dict(s) for s in chain.get_stats()}
         coords = [(u["latitude"], u["longitude"]) for u in assignable] + \
                  [(d["latitude"], d["longitude"]) for d in drivers] + [office]
         km_matrix = chain.matrix_km(coords)
+        min_matrix = chain.matrix_min(coords)
 
         t0 = time.time()
         # solve_with_rescue (2026-12-11): the safety solve now carries the
@@ -525,12 +529,28 @@ def run_safety_assignment_simplified(source_id: str,
     }
     if rescue_stats is not None:
         metadata["rescue"] = rescue_stats
+    if km_matrix is not None:
+        from app.features.assignment.services.solver import _data_quality_summary
+        quality = _data_quality_summary(chain, chain_stats_before)
+        if quality is not None:
+            metadata["data_quality"] = quality
+        result_matrices = {
+            "km": km_matrix,
+            "min": min_matrix,
+            "user_idx": {u["user_id"]: i for i, u in enumerate(assignable)},
+            "driver_idx": {d["driver_id"]: len(assignable) + i
+                           for i, d in enumerate(drivers)},
+            "office_idx": len(assignable) + len(drivers),
+        }
+    else:
+        result_matrices = None
     return {
         "mode": "female_safety",
         "routes": routes,
         "unassigned_users": unassigned_users,
         "unassigned_drivers": unassigned_drivers,
         "metadata": metadata,
+        "distance_matrices": result_matrices,
         "company": data.get("company"),
         "shift": data.get("shift"),
     }

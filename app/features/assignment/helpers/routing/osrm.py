@@ -221,13 +221,13 @@ class OsrmEngine(RoutingEngine):
                         if dist_m is not None and float(dist_m) > self._snap_radius_m:
                             with self._stats_lock:
                                 self.stats["snap_flags"] += 1
-                            logger.warning(
+                            logger.debug(
                                 f"🛣️ OSRM snap beyond radius: ({lat:.6f}, {lon:.6f}) "
                                 f"-> {float(dist_m):.0f} m away (bad pin?) - raw "
                                 "coordinate kept")
                 except Exception as e:
-                    logger.warning(f"🛣️ OSRM nearest-snap failed for "
-                                   f"({lat:.6f}, {lon:.6f}): {e}")
+                    logger.debug(f"🛣️ OSRM nearest-snap failed for "
+                                 f"({lat:.6f}, {lon:.6f}): {e}")
                     snapped = None
 
                 if snapped is None:
@@ -284,9 +284,9 @@ class OsrmEngine(RoutingEngine):
         if flagged:
             with self._stats_lock:
                 self.stats["ratio_flags"] += flagged
-            logger.warning(f"🛣️ OSRM matrix: {flagged} cell(s) exceed the "
-                           f"road/straight ratio sanity bound "
-                           f"({self._ratio_warn_threshold:.1f}x) - check those pins")
+            logger.debug(f"🛣️ OSRM matrix: {flagged} cell(s) exceed the "
+                         f"road/straight ratio sanity bound "
+                         f"({self._ratio_warn_threshold:.1f}x) - check those pins")
         return km
 
     # OSRM road/straight ratios above this are counted as suspicious (the

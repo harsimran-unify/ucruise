@@ -124,15 +124,58 @@ class SolverPickupOptimizer:
             haversine_km, km_to_minutes)
         return km_to_minutes(haversine_km(a[0], a[1], b[0], b[1]))
 
+    def _resolve_node_indices(self, matrices: Optional[Dict[str, Any]],
+                              driver_id: Optional[str],
+                              users: List[Dict[str, Any]]) -> Optional[List[int]]:
+        """Matrix row/col for [driver] + users + [office], or None when the
+        fast path can't apply (no matrices, unknown driver, duplicate or
+        unknown user ids)."""
+        if not matrices:
+            return None
+        uidx = matrices.get("user_idx") or {}
+        didx = matrices.get("driver_idx") or {}
+        office_idx = matrices.get("office_idx")
+        driver_idx = didx.get(str(driver_id)) if driver_id is not None else None
+        if office_idx is None or driver_idx is None:
+            return None
+        uids = [str(u["user_id"]) for u in users]
+        if len(set(uids)) != len(uids):
+            return None  # duplicate ids would slice the wrong rows
+        if any(uid not in uidx for uid in uids):
+            return None
+        return [driver_idx] + [uidx[uid] for uid in uids] + [office_idx]
+
+    def _slice_pair_kms(self, matrices: Dict[str, Any], driver_id: Optional[str],
+                        pairs: List[Tuple[Dict[str, Any], str]]):
+        """Slice (km, minutes) legs from the prebuilt matrices for
+        [driver] + nodes + [office]. Returns ((km legs), (min legs)) or
+        None when unresolvable."""
+        idxs = self._resolve_node_indices(matrices, driver_id,
+                                          [u for u, _ in pairs])
+        if idxs is None:
+            return None
+        km_m, min_m = matrices["km"], matrices["min"]
+        km_legs = [float(km_m[a][b] or 0.0) for a, b in zip(idxs, idxs[1:])]
+        min_legs = [float(min_m[a][b] or 0.0) for a, b in zip(idxs, idxs[1:])]
+        return (tuple(km_legs), tuple(min_legs))
+
     def optimize_pickup_sequence(self, driver_pos: Tuple[float, float],
                                  users: List[Dict[str, Any]],
-                                 office_pos: Tuple[float, float]):
+                                 office_pos: Tuple[float, float],
+                                 matrices: Optional[Dict[str, Any]] = None,
+                                 driver_id: Optional[str] = None):
         """Reorder users for one route.
 
         Returns (ordered_users, info_dict). Users keep all fields;
         pickup_order is set 1..n; route_duration_min is the REAL chain
         travel time of driver -> stops -> office and route_distance_km the
-        matching road km. The TSP cost is travel minutes."""
+        matching road km. The TSP cost is travel minutes.
+
+        Cost matrices come sliced from the solve's prebuilt matrices when
+        `matrices` is given and every node resolves to an index (the fast
+        path — no OSRM calls); otherwise each pair is queried over the
+        routing chain (the fallback, correct but slow at scale).
+        """
         n = len(users)
         if n <= 1:
             if n == 1:
@@ -142,6 +185,13 @@ class SolverPickupOptimizer:
                       + self._distance_km(user_pos, office_pos))
                 mins = (self._duration_min(driver_pos, user_pos)
                         + self._duration_min(user_pos, office_pos))
+                if matrices is not None:
+                    sliced = self._slice_pair_kms(
+                        matrices, driver_id, [(users[0], "user")])
+                    if sliced is not None:
+                        (km_du, km_uo), (min_du, min_uo) = sliced
+                        km = km_du + km_uo
+                        mins = min_du + min_uo
                 return users, {"ordering_source": "solver_single",
                                "route_distance_km": round(km, 3),
                                "route_duration_min": round(mins, 1)}
@@ -153,11 +203,20 @@ class SolverPickupOptimizer:
         size = len(nodes)
         costs = [[0.0] * size for _ in range(size)]
         km_costs = [[0.0] * size for _ in range(size)]
-        for i in range(size):
-            for j in range(size):
-                if i != j:
-                    costs[i][j] = self._duration_min(nodes[i], nodes[j])
-                    km_costs[i][j] = self._distance_km(nodes[i], nodes[j])
+        idxs = self._resolve_node_indices(matrices, driver_id, users)
+        if idxs is not None:
+            km_m, min_m = matrices["km"], matrices["min"]
+            for i in range(size):
+                for j in range(size):
+                    if i != j:
+                        km_costs[i][j] = float(km_m[idxs[i]][idxs[j]] or 0.0)
+                        costs[i][j] = float(min_m[idxs[i]][idxs[j]] or 0.0)
+        else:
+            for i in range(size):
+                for j in range(size):
+                    if i != j:
+                        costs[i][j] = self._duration_min(nodes[i], nodes[j])
+                        km_costs[i][j] = self._distance_km(nodes[i], nodes[j])
 
         order, total = _tsp_order(costs)
 
@@ -185,7 +244,8 @@ class SolverPickupOptimizer:
         return ordered, info
 
     def optimize_route(self, route: Dict[str, Any],
-                       office_lat: float, office_lon: float) -> Dict[str, Any]:
+                       office_lat: float, office_lon: float,
+                       matrices: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Order one route dict (legacy pipeline shape); never raises."""
         try:
             driver_lat = route.get("latitude")
@@ -198,7 +258,8 @@ class SolverPickupOptimizer:
 
             ordered, info = self.optimize_pickup_sequence(
                 (float(driver_lat), float(driver_lon)),
-                users, (office_lat, office_lon))
+                users, (office_lat, office_lon),
+                matrices=matrices, driver_id=route.get("driver_id"))
             out = route.copy()
             out["assigned_users"] = ordered
             out.update(info)
@@ -211,9 +272,11 @@ class SolverPickupOptimizer:
             return out
 
     def optimize_routes(self, routes: List[Dict[str, Any]],
-                        office_lat: float, office_lon: float) -> List[Dict[str, Any]]:
+                        office_lat: float, office_lon: float,
+                        matrices: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         with self._lock:
-            return [self.optimize_route(r, office_lat, office_lon) for r in routes]
+            return [self.optimize_route(r, office_lat, office_lon, matrices)
+                    for r in routes]
 
     def save_cache(self):
         if self.chain is not None:

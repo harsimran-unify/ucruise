@@ -87,18 +87,21 @@ def _finalize(result: Dict[str, Any],
 
 
 def _order_pickups(routes: List[Dict[str, Any]],
-                   office: Tuple[float, float]) -> List[Dict[str, Any]]:
+                   office: Tuple[float, float],
+                   matrices: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Pickup-sequencing step, shared by every arm: the solver TSP over the
     routing chain — the only optimizer (the Google Directions layer was
-    removed 2026-12-07). Free: no API calls, it reuses the solve's cached
-    distances, so sequences are computed fresh every run (no order cache —
-    stale sequences are impossible). Never breaks an assignment: on failure
-    routes keep their solve order."""
+    removed 2026-12-07). Costs are sliced from the solve's prebuilt
+    distance matrices when available (2026-12-11 perf fix — no OSRM
+    re-queries; the per-pair path remains the fallback), so sequences are
+    computed fresh every run and ordering costs ~1-2s even at 667 users.
+    Never breaks an assignment: on failure routes keep their solve order."""
     if not routes:
         return routes
     try:
         optimizer = get_solver_optimizer()
-        ordered = optimizer.optimize_routes(routes, office[0], office[1])
+        ordered = optimizer.optimize_routes(routes, office[0], office[1],
+                                            matrices=matrices)
         ok = sum(1 for r in ordered if r.get("ordering_source") == "solver_tsp")
         logger.info(f"Solver TSP ordering: {ok} routes ordered, "
                     f"{len(ordered) - ok} kept in solver-assigned order")
@@ -164,7 +167,8 @@ def run_assignment(source_id: str,
                                                   string_param, choice,
                                                   mode=mode, data=data)
             office = config.office_coordinates(data)
-            result["routes"] = _order_pickups(result["routes"], office)
+            result["routes"] = _order_pickups(result["routes"], office,
+                                              matrices=result.get("distance_matrices"))
         except Exception as run_error:
             logger.error(f"❌ Solver assignment failed (source_id={source_id}, "
                          f"mode={mode}): {run_error}", exc_info=True)
@@ -207,7 +211,8 @@ def _run_safety_arm(source_id: str,
         result = safety.run_safety_assignment_simplified(
             source_id, parameter, string_param, choice, data=data)
         office = config.office_coordinates(data)
-        result["routes"] = _order_pickups(result["routes"], office)
+        result["routes"] = _order_pickups(result["routes"], office,
+                                          matrices=result.get("distance_matrices"))
         result = safety.apply_male_first_sequencing(result, data, office)
     except Exception as run_error:
         logger.error(f"❌ Safety assignment failed (source_id={source_id}): "
@@ -243,7 +248,8 @@ def run_safety_assignment(source_id: str, parameter: int = 1,
         result = safety.run_safety_assignment_simplified(
             source_id, parameter, string_param, choice, data=data)
         office = config.office_coordinates(data)
-        result["routes"] = _order_pickups(result["routes"], office)
+        result["routes"] = _order_pickups(result["routes"], office,
+                                          matrices=result.get("distance_matrices"))
         result = safety.apply_male_first_sequencing(result, data, office)
     except Exception as run_error:
         logger.error(f"❌ Safety assignment failed (source_id={source_id}): "
@@ -277,7 +283,8 @@ def _run_solver_profile(source_id: str,
                                               string_param, choice,
                                               mode=mode, data=data)
         office = config.office_coordinates(data)
-        result["routes"] = _order_pickups(result["routes"], office)
+        result["routes"] = _order_pickups(result["routes"], office,
+                                          matrices=result.get("distance_matrices"))
     except Exception as run_error:
         logger.error(f"❌ Solver assignment failed (source_id={source_id}, "
                      f"mode={mode}): {run_error}", exc_info=True)
