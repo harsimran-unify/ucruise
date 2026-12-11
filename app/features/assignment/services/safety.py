@@ -60,7 +60,7 @@ from app.features.assignment.helpers.routing import get_routing_chain
 from app.features.assignment.services.solver import (
     _driver_records,
     _user_records,
-    solve_instance,
+    solve_with_rescue,
 )
 
 logger = get_logger()
@@ -423,6 +423,7 @@ def run_safety_assignment_simplified(source_id: str,
     stats: Dict[str, int] = {"swaps": 0, "moves": 0, "inserts": 0,
                              "demoted_females": 0,
                              "male_first_reorders": 0}
+    rescue_stats: Optional[Dict[str, Any]] = None
 
     female_count = genders.count("female")
     male_count = n - female_count
@@ -443,10 +444,17 @@ def run_safety_assignment_simplified(source_id: str,
         km_matrix = chain.matrix_km(coords)
 
         t0 = time.time()
-        routes_by_driver, dropped_list = solve_instance(
+        # solve_with_rescue (2026-12-11): the safety solve now carries the
+        # same detour audit + rescue pass as the profiles when its profile
+        # sets rescue_dropped/zigzag keys — smoother shared routes, direct
+        # cabs for outliers, the restore guarantee keeps everyone seated.
+        # Gender-blind, like the solve itself: the repair pass below still
+        # owns the min-male rule afterwards.
+        routes_by_driver, dropped_list, rescue_stats = solve_with_rescue(
             assignable, drivers, office, profile,
             float(cfg.get("runtime_seconds", 3.0)),
-            int(cfg.get("seed", 1)), km_matrix=km_matrix)
+            int(cfg.get("seed", 1)), km_matrix=km_matrix,
+            stop_cfg=cfg.get("stop"))
         solve_seconds = time.time() - t0
         logger.info(f"🛡️ PyVRP solved in {solve_seconds:.2f}s: "
                     f"{n - len(dropped_list)} assigned, "
@@ -515,6 +523,8 @@ def run_safety_assignment_simplified(source_id: str,
         },
         "repair": stats,
     }
+    if rescue_stats is not None:
+        metadata["rescue"] = rescue_stats
     return {
         "mode": "female_safety",
         "routes": routes,

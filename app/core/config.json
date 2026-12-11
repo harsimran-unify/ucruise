@@ -17,9 +17,9 @@
     "prefilter": {"min_fleet_size": 50, "max_driver_office_km": 80.0},
     "profiles": {
       "capacity_optimization": {"drop_penalty_km": 60.0, "vehicle_fixed_cost_km": 14.0, "required": true},
-      "balanced_optimization": {"drop_penalty_km": 40.0, "vehicle_fixed_cost_km": 6.0, "required": true},
+      "balanced_optimization": {"drop_penalty_km": 40.0, "vehicle_fixed_cost_km": 6.0, "required": true, "rescue_dropped": true, "zigzag_base_km": 12.0, "zigzag_ratio": 0.6},
       "road_aware_route_optimization": {"drop_penalty_km": 40.0, "vehicle_fixed_cost_km": 0.0, "required": false, "rescue_dropped": true, "zigzag_base_km": 6.0, "zigzag_ratio": 0.4},
-      "safety": {"drop_penalty_km": 40.0, "vehicle_fixed_cost_km": 6.0, "required": true}
+      "safety": {"drop_penalty_km": 40.0, "vehicle_fixed_cost_km": 6.0, "required": true, "rescue_dropped": true, "zigzag_base_km": 12.0, "zigzag_ratio": 0.6}
     }
   },
   "routing": {

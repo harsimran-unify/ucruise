@@ -222,8 +222,9 @@ def solve_instance(users: List[Dict[str, Any]],
             direct_km = float(km_matrix[i][office_idx] or 0.0)
             prizes_m.append(max(1, int(round(
                 (float(zig_base) + zig_ratio * direct_km) * 1000))))
-        logger.info(f"🧩 Scaled zigzag guard: prize = {float(zig_base):.0f} km "
-                    f"+ {zig_ratio:.1f} × road-direct (per user)")
+        if not assign_all:
+            logger.info(f"🧩 Scaled zigzag guard: prize = {float(zig_base):.0f} km "
+                        f"+ {zig_ratio:.1f} × road-direct (per user)")
     else:
         prizes_m = [drop_penalty_m] * n_users
 
@@ -312,6 +313,25 @@ def _audit_routes(routes_by_driver: List[List[int]],
     return yanked
 
 
+def _restore_yanked(routes_by_driver: List[List[int]],
+                    yanked: List[int],
+                    unseated: set,
+                    orig_pos: Dict[int, Tuple[int, int]]) -> List[int]:
+    """Put yanked users the rescue could not seat back into their original
+    route at their original position. Returns the restored user indices."""
+    restored: List[int] = []
+    for u in sorted(yanked):
+        if u in unseated and u in orig_pos:
+            d, pos = orig_pos[u]
+            routes_by_driver[d].insert(min(pos, len(routes_by_driver[d])), u)
+            unseated.discard(u)
+            restored.append(u)
+    if restored:
+        logger.info(f"🛟 Restore: {len(restored)} yanked user(s) returned to "
+                    "their original routes (no free cab could seat them)")
+    return restored
+
+
 def solve_with_rescue(users: List[Dict[str, Any]],
                       drivers: List[Dict[str, Any]],
                       office: Tuple[float, float],
@@ -355,7 +375,7 @@ def solve_with_rescue(users: List[Dict[str, Any]],
         km_matrix=km_matrix, stop_cfg=stop_cfg)
 
     stats: Dict[str, Any] = {"re_routed": 0, "still_unassigned": len(dropped),
-                             "cabs_used": 0, "yanked": 0}
+                             "cabs_used": 0, "yanked": 0, "restored": 0}
     if not profile.get(
             "rescue_dropped", config.SOLVER_PROFILE_DEFAULT["rescue_dropped"]):
         stats["still_unassigned"] = len(dropped)
@@ -368,6 +388,12 @@ def solve_with_rescue(users: List[Dict[str, Any]],
                            config.SOLVER_PROFILE_DEFAULT.get("zigzag_base_km"))
     zig_ratio = float(profile.get("zigzag_ratio",
                                   config.SOLVER_PROFILE_DEFAULT.get("zigzag_ratio") or 0.0))
+
+    # Where every user rode BEFORE the audit — the restore guarantee (below)
+    # returns yanked users here when the rescue cannot seat them.
+    orig_pos = {u: (d, p)
+                for d, stops in enumerate(routes_by_driver)
+                for p, u in enumerate(stops)}
 
     # -- detour audit: yank zigzaggy users out of shared routes --------------
     yanked: List[int] = []
@@ -391,11 +417,17 @@ def solve_with_rescue(users: List[Dict[str, Any]],
     used = {d for d, stops in enumerate(routes_by_driver) if stops}
     idle = [d for d in range(n_drivers) if d not in used]
     if not idle:
-        logger.info(f"🛟 Rescue pass skipped: {len(dropped_idxs)} user(s) "
-                    "dropped but no idle cab remains")
+        # Restore guarantee (decided 2026-12-11): yanked users had a feasible
+        # route — with no free cab they go back rather than become unassigned
+        # (coverage beats smoothness in every profile).
+        restored = _restore_yanked(routes_by_driver, yanked,
+                                   set(dropped_idxs), orig_pos)
+        stats["restored"] = len(restored)
+        final_dropped = sorted(set(dropped_idxs) - set(restored))
+        stats["still_unassigned"] = len(final_dropped)
         _stamp_route_detours(routes_by_driver, drivers, n_users, n_drivers,
                              km_matrix, stats)
-        return routes_by_driver, dropped_idxs, stats
+        return routes_by_driver, final_dropped, stats
 
     logger.info(f"🛟 Rescue pass: {len(dropped_idxs)} dropped user(s), "
                 f"{len(idle)} idle cab(s) — direct routes")
@@ -439,6 +471,11 @@ def solve_with_rescue(users: List[Dict[str, Any]],
         stats["re_routed"] += len(global_stops)
         stats["cabs_used"] += 1
 
+    # Restore guarantee (decided 2026-12-11): yanked users the rescue could
+    # not seat (no cab / max_rescue_km trip) return to their original route
+    # instead of becoming unassigned.
+    restored = _restore_yanked(routes_by_driver, yanked, still_dropped, orig_pos)
+    stats["restored"] = len(restored)
     final_dropped = sorted(still_dropped)
     stats["still_unassigned"] = len(final_dropped)
     _stamp_route_detours(routes_by_driver, drivers, n_users, n_drivers,
